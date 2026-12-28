@@ -52,7 +52,7 @@ class CommandTest(unittest.TestCase):
 
     def run_it(self, *args, code=0, answer="", prefix=True, **more):
         env = {**os.environ, "HOME": str(self.root), "PZDEV_HOME": str(self.home), "PZDEV_ZOMBOID": str(self.game),
-               "PYTHONPATH": f"{PROJECT}:{PZSERVER}", "PYTHONDONTWRITEBYTECODE": "1", **more}
+               "XDG_CONFIG_HOME": "", "PYTHONPATH": f"{PROJECT}:{PZSERVER}", "PYTHONDONTWRITEBYTECODE": "1", **more}
         env.pop("PZDEV_SOURCE", None)
         if prefix:
             env["PZDEV_SOURCE"] = str(self.source)

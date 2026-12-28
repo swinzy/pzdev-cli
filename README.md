@@ -37,6 +37,16 @@ pz-dev delete test1
 - A client with `steam=on` needs a running Steam. `main` and such a client can run at the same time, but **start `main` first**: Steam does not start the game while another client uses Steam.
 - `args` of a client are more options for the game, such as `args="-debug"`.
 
+### Terms of service
+Every new client shows the game's terms of service. Automated tests may only accept them for you if you say so yourself:
+
+```bash
+pz-dev eula                                # asks you
+pz-dev eula agree | disagree
+```
+
+Your answer is kept with date and time in `~/.config/pz-dev/eula.json`. Agreeing works only in a terminal. It counts for the version of the terms in your game: when the game brings new terms, pz-dev needs a new answer. If Steam did not install the game and there is no client yet, add `--program FOLDER`. Without it, a person has to click in each new client. It never applies to `main`.
+
 ## Mods
 Without `-i` a command is for `main`. `-i` can be given several times.
 
@@ -94,7 +104,7 @@ While an instance (a client or a server) is locked, every command that changes i
 
 ## Tests
 ```bash
-cd tests && python3 -m unittest test_mods test_instances
+cd tests && python3 -m unittest test_mods test_instances test_eula
 ```
 
 ## Licence

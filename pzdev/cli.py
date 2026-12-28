@@ -13,6 +13,7 @@ from pzserver import Problem, StartTimeout, redact
 
 from . import __version__, instances
 from .console import confirm_delete, print_list, say, warn
+from .eula import do_eula
 from .fields import (FIELDS, IMAGES, TAGS, check_inside, check_value, content_changes, differences, find_mods,
                      image_file, info_file, is_project, mod_id, mod_values, mods_in, png_size, preview_problem,
                      read_field, workshop_values, write_field, write_file)
@@ -577,6 +578,11 @@ def parser():
         "text", metavar="LABEL")
     add(groups, "unlock", do_unlock, "remove a lock", "one", True).add_argument(
         "--force", action="store_true", help="remove somebody else's lock")
+
+    eula = add(groups, "eula", do_eula,
+               "say whether scripts may accept the game's terms of service in test clients for you")
+    eula.add_argument("answer", nargs="?", choices=("agree", "disagree"), help="without it, pz-dev asks you")
+    eula.add_argument("--program", metavar="FOLDER", help="the client, if Steam did not install it")
 
     mods = groups.add_parser("mods", help="mods").add_subparsers(dest="command", required=True, metavar="COMMAND")
     add(mods, "list", do_mods_list, "show the installed mods", "many")
