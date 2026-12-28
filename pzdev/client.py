@@ -43,7 +43,10 @@ def server_folder(path):
 
 
 def find_program(kind):
-    """The game files that Steam installed, or None."""
+    """The game files that the user's variable names, or that Steam installed; None if there are none."""
+    path = os.environ.get({"client": "PZDEV_CLIENT", "server": "PZDEV_SERVER"}[kind])
+    if path:
+        return check_program(kind, path)
     name, check = {"client": ("ProjectZomboid", client_folder),
                    "server": ("Project Zomboid Dedicated Server", server_folder)}[kind]
     return next((found for found in (check(games / name) for games in steam_games()) if found), None)
@@ -80,6 +83,7 @@ class Client:
         self.data, self.program = Path(data), Path(program) if program else None
         self.steam, self.memory, self.args, self.output = steam, memory, tuple(args), output
         self.log_path = self.data / "console.txt"
+        self.connect = None  # address of a server to join, for the next start
         self._child = None
 
     def pid(self):
@@ -119,7 +123,9 @@ class Client:
         java = [f"-Xmx{self.memory}"] if self.memory else []
         order = () if "-modfolders" in self.args else TEST_FIRST
         steam = () if self.steam else ("-nosteam",)
-        return [str(self.program / LAUNCHER), *java, "--", f"-cachedir={self.data}", *steam, *order, *self.args]
+        connect = ("+connect", self.connect) if self.connect else ()
+        return [str(self.program / LAUNCHER), *java, "--", f"-cachedir={self.data.resolve()}", *steam, *order,
+                *self.args, *connect]
 
     def _spawn(self):
         # The same as in the game's projectzomboid.sh.

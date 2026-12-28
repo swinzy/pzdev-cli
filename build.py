@@ -13,11 +13,16 @@ PZSERVER = next((folder / "pzserver" for folder in (HERE / "pzserver-cli", HERE.
                  if (folder / "pzserver" / "__init__.py").is_file()), None)
 if not PZSERVER:
     sys.exit("The project pzserver-cli is neither in this folder nor next to it.")
+BRIDGE = next((folder for folder in (HERE / "pzdev-bridge/mod/pzdev-bridge", HERE.parent / "pzdev-bridge/mod/pzdev-bridge")
+               if (folder / "42/mod.info").is_file()), None)
+if not BRIDGE:
+    sys.exit("The project pzdev-bridge is neither in this folder nor next to it.")
 
 with tempfile.TemporaryDirectory() as temp:
     for package in (HERE / "pzdev", PZSERVER):
         shutil.copytree(package, Path(temp) / package.name, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(HERE / "pzdev" / "__main__.py", temp)
+    shutil.copytree(BRIDGE, Path(temp) / "pzdev" / "bridge_mod")
     shutil.copy(PZSERVER.parent / "LICENSE", Path(temp) / "pzserver" / "LICENSE")
     TARGET.parent.mkdir(exist_ok=True)
     zipapp.create_archive(temp, TARGET, interpreter="/usr/bin/env python3", compressed=True)

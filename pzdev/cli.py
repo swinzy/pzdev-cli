@@ -1,5 +1,6 @@
 """The command pz-dev."""
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -11,14 +12,16 @@ from pathlib import Path
 import pzserver
 from pzserver import Problem, StartTimeout, redact
 
-from . import __version__, instances
+from . import __version__, instances, play
 from .console import confirm_delete, print_list, say, warn
 from .eula import do_eula
-from .fields import (FIELDS, IMAGES, TAGS, check_inside, check_value, content_changes, differences, find_mods,
+from .fields import (FIELDS, IMAGES, TAGS, check_inside, check_value, content_changes, differences, find_mods, find_source,
                      image_file, info_file, is_project, mod_id, mod_values, mods_in, png_size, preview_problem,
                      read_field, workshop_values, write_field, write_file)
 from .install import delete, find_installed, folders_with, install_publish, install_test, staged_folders
 from .instances import MAIN, Instance
+from .luatext import ascii_source
+from .testrun import PASSED, TestFile, run_file
 
 FOLLOW_SECONDS = 0.5
 
@@ -98,11 +101,19 @@ def do_start(args):
     instance = Instance(args.instance)
     if args.new_world or args.classpath or args.main or args.define:
         instance.check_kind("server")
+    server = Instance(args.join) if args.join else None
+    if server:
+        play.check_join(instance, server)
     for path in args.classpath:
         if not path.exists():
             raise Problem(f"No such file or folder: {path}")
     with instance.changing(args.label):
         if not instance.server:
+            if server:
+                join_server(instance, server)
+                return
+            if instance.bridge:
+                instance.bridge.close()
             instance.control.start()
             say("Asked Steam to start the game." if instance.is_main else f"started {instance.name}")
             return
@@ -113,6 +124,7 @@ def do_start(args):
         instance.control.java_args = [f"-D{define}" for define in args.define]
         if args.new_world:
             instance.delete_world()
+        play.prepare_server(instance)
         password = instance.admin_password()
         say(f"Starting {instance.name} ...")
         try:
@@ -123,6 +135,20 @@ def do_start(args):
         say(f"started {instance.name} on port {instance.settings['port']}")
         if password:
             say(f"The password of the user admin is in {instance.password_path}")
+        if instance.settings["bridge"]:
+            play.wait_ready(instance)
+
+
+def join_server(client, server):
+    join = play.Join(client, server)
+    join.start()
+    say(f"started {client.name}")
+    if not join.has_bridge:
+        say(f"Finish joining {server.name} in the game's window. With bridge=on for {server.name}, "
+            "pz-dev does it for you.")
+        return
+    play.wait_joined([join])
+    say(f"{client.name} is in the game on {server.name}")
 
 
 def do_stop(args):
@@ -134,7 +160,7 @@ def do_stop(args):
         if instance.is_main and not args.force:
             raise Problem("main is the real client. Quit it in the game, or use --force: "
                           "what is not saved is then lost.")
-        ended = instance.control.stop(force=args.force)
+        ended = play.stop(instance, args.force)
         if ended and ended != "quit":
             warn(f"it was ended with {ended}; the last changes may not be saved.")
     say(f"stopped {instance.name}")
@@ -148,6 +174,7 @@ def do_kill(args):
         if not instance.control.is_running():
             raise Problem(f"{instance.name} is not running.")
         instance.control.kill()
+        instance.bridge.close()
     say(f"killed {instance.name}; nothing was saved")
 
 
@@ -156,6 +183,50 @@ def do_send(args):
     instance.check_kind("server")
     with instance.changing(args.label):
         instance.control.send(" ".join(args.text))
+
+
+def do_run(args):
+    instance = Instance(args.instance)
+    if instance.is_main:
+        raise Problem("main is the real client. pz-dev does not run anything in it.")
+    text = sys.stdin.read() if args.lua == "-" else args.lua
+    with instance.changing(args.label):
+        if not instance.bridge.is_ready_for("ready", "in_game"):
+            how = ("Set bridge=on for it and start it" if instance.server
+                   else "Start it with --join and a server that has bridge=on")
+            raise Problem(f"{instance.name} is not ready for this. {how}.")
+        result = instance.bridge.call("run", source=ascii_source(text))
+    if result["status"] != PASSED:
+        raise Problem("\n".join(filter(None, (result["message"], result["trace"]))))
+    value = result["value"]
+    if value is not None:
+        say(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2))
+
+
+def do_test(args):
+    """Exit code: 0 passed, 1 a step was not passed, 2 a test could not be run."""
+    def tell(text):
+        print(text, file=sys.stderr if args.json else sys.stdout, flush=True)
+
+    try:
+        tests = [TestFile(path) for path in args.files]
+    except Problem as problem:
+        print(f"pz-dev: {problem}", file=sys.stderr)
+        sys.exit(2)
+    reports = []
+    for test in tests:
+        tell(test.path)
+        reports.append(run_file(test, tell))
+        steps = reports[-1]["steps"]
+        passed = sum(step["status"] == PASSED for step in steps)
+        tell(f"{reports[-1]['status']}: {passed} of {len(steps)} steps passed")
+        if reports[-1]["kept"]:
+            tell("Kept for a closer look; delete them with pz-dev delete:")
+            for kept in reports[-1]["kept"]:
+                tell(f"  {kept['instance']}: {kept['folder']}")
+    if args.json:
+        say(json.dumps({"tests": reports}, ensure_ascii=False, indent=2))
+    sys.exit(max({"passed": 0, "failed": 1, "error": 2}[report["status"]] for report in reports))
 
 
 def do_log(args):
@@ -211,17 +282,6 @@ def do_unlock(args):
 
 
 # Mods
-
-def find_source(text):
-    path = Path(text).expanduser()
-    prefix = os.environ.get("PZDEV_SOURCE")
-    if prefix and not path.is_absolute() and text.split("/")[0] not in (".", ".."):
-        path = Path(prefix).expanduser() / path
-    path = Path(os.path.abspath(path))
-    if not path.is_dir():
-        raise Problem(f"No such folder: {path}" + ("" if prefix else " (PZDEV_SOURCE is not set)"))
-    return path
-
 
 def chosen(args):
     """The instances of -i, or the real client."""
@@ -553,11 +613,12 @@ def parser():
     edit = add(groups, "edit", do_edit, "show or change the settings of an instance", "one", True)
     for command in (create, edit):
         command.add_argument("settings", nargs="*", metavar="KEY=VALUE",
-                             help="client: program steam memory args; server: program steam memory port ini.NAME "
+                             help="client: program steam memory args; server: program steam memory port bridge ini.NAME "
                                   "sandbox.NAME sandbox=FILE")
     add(groups, "delete", do_delete, "delete an instance with its saves and mods", "one", True).add_argument(
         "-y", "--yes", action="store_true", help="do not ask")
     start = add(groups, "start", do_start, "start an instance", "one", True)
+    start.add_argument("--join", metavar="SERVER", help="only for a client: join this instance")
     server_only = start.add_argument_group("only for a server, and only for this start")
     server_only.add_argument("--new-world", action="store_true",
                              help="delete the old world first; settings, mods and accounts stay")
@@ -567,10 +628,15 @@ def parser():
                              help="Java class to start; it has to call zombie.network.GameServer.main")
     server_only.add_argument("-D", dest="define", action="append", default=[], metavar="KEY=VALUE",
                              help="Java system property; can be given several times")
-    add(groups, "stop", do_stop, "stop an instance; a client does not save", "one", True).add_argument(
+    add(groups, "stop", do_stop, "stop an instance; a client saves only with the bridge", "one", True).add_argument(
         "--force", action="store_true", help="end it if it does not stop by itself")
     add(groups, "kill", do_kill, "end an instance at once without saving, like a crash", "one", True)
     add(groups, "send", do_send, "send a command to a server's console", "one", True).add_argument("text", nargs="+")
+    add(groups, "run", do_run, "run Lua inside an instance that has the bridge", "one", True).add_argument(
+        "lua", metavar="LUA", help="Lua text, such as 'return getPlayer():getX()'; - reads it from a pipe")
+    test = add(groups, "test", do_test, "run test files, each with its own temporary server and clients")
+    test.add_argument("files", nargs="+", metavar="FILE")
+    test.add_argument("--json", action="store_true", help="print the results as JSON")
     log = add(groups, "log", do_log, "show the log of an instance", "one")
     log.add_argument("-n", "--lines", type=positive, default=50, help="how many lines (default: 50)")
     log.add_argument("-f", "--follow", action="store_true", help="keep showing new lines")

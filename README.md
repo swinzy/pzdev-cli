@@ -2,10 +2,10 @@
 
 For developing Project Zomboid (Build 42) mods on Linux: runs several clients side by side, installs mods in them, and prepares mods for the Workshop. It can run test servers too.
 
-**Early version.** Servers and mods are tested with game version 42.23.0. Two clients at once, with Steam, are tried by hand.
+**Early version.** Tested with game version 42.23.0, including automated tests with two real clients.
 
 ## Install
-It needs Python 3.11 or later and the game. **For clients only, you don't need the dedicated server or `pz-server`.** To build it, fetch the submodule `pzserver-cli` first; the result is a single file with everything in it.
+It needs Python 3.11 or later and the game. **For clients only, you don't need the dedicated server or `pz-server`.** To build it, fetch the submodules `pzserver-cli` and `pzdev-bridge` first; the result is a single file with everything in it.
 
 ```bash
 git submodule update --init
@@ -18,6 +18,8 @@ install dist/pz-dev ~/.local/bin/
 | `PZDEV_SOURCE` | where a relative mod path starts; `./` and `../` always start at the current folder | the current folder |
 | `PZDEV_HOME` | where the clients and servers are kept | `~/.local/share/pz-dev` |
 | `PZDEV_ZOMBOID` | data folder of the real client | `~/Zomboid` |
+| `PZDEV_CLIENT`, `PZDEV_SERVER` | folder of the game or the dedicated server for new instances | the one that Steam installed |
+| `PZDEV_CLICK` | command that clicks into a client's window, see [Tests](#tests-in-the-game) | none, you click |
 
 ## Clients
 A client has its own saves, mods and settings. All clients share the game files, which `pz-dev` never changes. `main` is your real client; `pz-dev` starts it through Steam and never deletes it.
@@ -33,7 +35,7 @@ pz-dev stop test1
 pz-dev delete test1
 ```
 
-- **Stopping a client loses what is not saved**, because the game cannot be told to save from outside. For `main` this needs `--force`.
+- **Stopping a client loses what is not saved**, because the game cannot be told to save from outside. Only a client that joined through the [bridge](#tests-in-the-game) saves first. For `main` this needs `--force`.
 - A client with `steam=on` needs a running Steam. `main` and such a client can run at the same time, but **start `main` first**: Steam does not start the game while another client uses Steam.
 - `args` of a client are more options for the game, such as `args="-debug"`.
 
@@ -91,6 +93,50 @@ pz-dev mods enable | disable | order MyMod -i srv1
 - `--new-world` deletes the world without asking. Settings, mods and accounts stay.
 - For tests that hook into the server's Java code, `start` also takes `--classpath PATH`, `--main CLASS` and `-D KEY=VALUE`. They count for that start only.
 
+## Tests in the game
+A test file is Lua. `pz-dev` starts a temporary server and clients without Steam, lets the clients join, runs the steps in order and reports each one. This needs the dedicated server.
+
+```lua
+return {
+  clients = 2,             -- 0 to 8, default 1
+  mods = { "../MyMod" },   -- paths; ./ and ../ start at the folder of this file
+  steps = {
+    { on = "server", name = "start fire",
+      run = function(t) return { x = 10 } end },
+    { on = "client1", name = "sees fire", timeout = 20,
+      wait = function(t) local p = getPlayer() return p and p:getX() > 10 end,
+      check = function(t) t.equal(t.results["start fire"].x, 10) end },
+  },
+}
+```
+
+```bash
+pz-dev test fire.lua [more.lua ...] [--json]
+```
+
+- `clients` and `mods` have to be plain values, because `pz-dev` reads them before the game runs. List the mods that yours requires too.
+- `run` and `check` are called once, `wait` again and again until it returns something true, for `timeout` seconds (default 30). A step needs at least one of them. An error in `wait` ends the step, so it has to cope with things that are not there yet.
+- What `check` returns, or `run` without a `check`, is in `t.results` for later steps: numbers, text, booleans and tables of these. Each step loads the file again, so local variables at its top do not last. `t.data` is a table for the functions of one step.
+- Checks: `t.equal(actual, expected)`, `t.near(actual, expected, distance)`, `t.ok(value)` and `t.fail(text)`, each with an optional text at the end.
+- Exceptions in the game's Java code do not reach Lua. `pz-dev` finds them in the log and shows them with the step, which can still pass. With `exceptions = "fail"` in a step, it fails if there was one in any instance since the step before.
+- After a step that did not pass, the rest is skipped and the instances are kept, with pictures of the clients. Otherwise they are deleted.
+- Exit code: 0 passed, 1 a step did not pass, 2 the test could not be run.
+- The game wants a real click before a client begins. Click into its window when `pz-dev` says so, or set `PZDEV_CLICK` to a command that does it. It is called every 1.5 seconds until the client is in the game, with the client's name in `PZDEV_INSTANCE` and its process ID in `PZDEV_PID`. With several clients on one screen it has to bring the right window to the front first, because a click goes to the window that is there.
+- A client that is not in the game 5 minutes after its start ends the test.
+
+The same works by hand with your own instances:
+
+```bash
+pz-dev create server srv1 steam=off bridge=on
+pz-dev create client test1 steam=off
+pz-dev start srv1
+pz-dev start test1 --join srv1             # makes the account and the character by itself
+pz-dev run test1 'return getPlayer():getX()'
+pz-dev stop test1                          # with the bridge a client saves first
+```
+
+`bridge=on` puts the game mod `pzdev-bridge` on the server and on clients that join it. **It runs any Lua that `pz-dev` gives it**, so it works only in instances that `pz-dev` started for it, for 24 hours, and never on a server with `Public=true`. It takes nothing from the network, and `main` never gets it.
+
 ## Locks
 A lock keeps scripts and people out of each other's way:
 
@@ -102,9 +148,9 @@ pz-dev unlock srv1 --as "nightly test"     # or --force, if nobody uses it any m
 
 While an instance (a client or a server) is locked, every command that changes it needs the label. Showing its list, settings, mods and log does not. A running instance that nobody locked cannot be locked, because somebody may be using it.
 
-## Tests
+## Tests of pz-dev
 ```bash
-cd tests && python3 -m unittest test_mods test_instances test_eula
+cd tests && python3 -m unittest test_mods test_instances test_eula test_bridge
 ```
 
 ## Licence

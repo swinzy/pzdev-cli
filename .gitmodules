@@ -2,3 +2,7 @@
 	path = pzserver-cli
 	url = ../pzserver-cli.git
 	branch = devel
+[submodule "pzdev-bridge"]
+	path = pzdev-bridge
+	url = ../pzdev-bridge.git
+	branch = devel

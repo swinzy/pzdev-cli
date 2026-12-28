@@ -14,7 +14,15 @@ CLIENT = """#!/bin/bash
 echo "args $*"
 [ "$FAKE_MODE" = crash ] && exit 1
 for arg; do [[ $arg = -cachedir=* ]] && echo "client log" > "${arg#*=}/console.txt"; done
-exec -a "$0" python3 -c 'import time; time.sleep(60)' "$@"
+exec -a "$0" python3 "$FAKE_BRIDGE" "$@"
+"""
+SERVER = """#!/usr/bin/env python3
+import os, runpy, sys, threading
+sys.path.insert(0, os.path.dirname(os.environ["FAKE_BRIDGE"]))
+import fake_bridge
+threading.Thread(target=fake_bridge.main, args=("server",), daemon=True).start()
+sys.argv[0] = os.environ["FAKE_JAVA"]
+runpy.run_path(sys.argv[0], run_name="__main__")
 """
 
 
@@ -46,14 +54,17 @@ class CommandTest(unittest.TestCase):
             "mainClass": "zombie/network/GameServer", "classpath": ["java/."], "vmArgs": ["-Xmx8g"]}))
         java = folder / "jre64/bin/java"
         java.parent.mkdir(parents=True)
-        shutil.copy(PZSERVER / "tests/fake_java.py", java)
+        java.write_text(SERVER)
         java.chmod(0o755)
         return folder
 
     def run_it(self, *args, code=0, answer="", prefix=True, **more):
         env = {**os.environ, "HOME": str(self.root), "PZDEV_HOME": str(self.home), "PZDEV_ZOMBOID": str(self.game),
+               "FAKE_BRIDGE": str(PROJECT / "tests/fake_bridge.py"), "FAKE_JAVA": str(PZSERVER / "tests/fake_java.py"),
                "XDG_CONFIG_HOME": "", "PYTHONPATH": f"{PROJECT}:{PZSERVER}", "PYTHONDONTWRITEBYTECODE": "1", **more}
-        env.pop("PZDEV_SOURCE", None)
+        for name in ("PZDEV_SOURCE", "PZDEV_CLIENT", "PZDEV_SERVER", "PZDEV_CLICK"):
+            if name not in more:
+                env.pop(name, None)
         if prefix:
             env["PZDEV_SOURCE"] = str(self.source)
         data = answer if isinstance(answer, bytes) else answer.encode()

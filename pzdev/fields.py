@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import struct
+from pathlib import Path
 
 import pzserver
 from pzserver import Problem
@@ -49,6 +50,21 @@ def find_mods(source):
     if not mods:
         raise Problem(f"No mods in {source}.")
     return mods
+
+
+def find_source(text, here=None):
+    """The folder of a PATH. here: where ./ and ../ start, if not at the current folder."""
+    path = Path(text).expanduser()
+    prefix = os.environ.get("PZDEV_SOURCE")
+    is_relative = text.split("/")[0] in (".", "..")
+    if is_relative and here:
+        path = here / path
+    elif prefix and not is_relative:
+        path = Path(prefix).expanduser() / path
+    path = Path(os.path.abspath(path))
+    if not path.is_dir():
+        raise Problem(f"No such folder: {path}" + ("" if prefix else " (PZDEV_SOURCE is not set)"))
+    return path
 
 
 def is_project(source):

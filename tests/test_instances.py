@@ -4,8 +4,9 @@ import os
 import subprocess
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
-from helpers import CommandTest
+from helpers import PROJECT, CommandTest
 
 
 class InstancesTest(CommandTest):
@@ -51,7 +52,9 @@ class InstancesTest(CommandTest):
         steam.chmod(0o755)
         path = f"{steam.parent}:{os.environ['PATH']}"
         folder = self.root / "client/projectzomboid"
+        (self.root / "other").mkdir()
         other = subprocess.Popen([folder / "ProjectZomboid64", "--", f"-cachedir={self.root}/other"], cwd=folder,
+                                 env={**os.environ, "FAKE_BRIDGE": PROJECT / "tests/fake_bridge.py"},
                                  stdout=subprocess.DEVNULL)
         self.addCleanup(other.wait)
         self.addCleanup(other.kill)
@@ -94,6 +97,13 @@ class InstancesTest(CommandTest):
         self.assertIn(f"program = {games}/ProjectZomboid/projectzomboid", self.run_it("create", "client", "a"))
         self.assertIn("port = 16261", self.run_it("create", "server", "b"))
         self.assertIn("port = 16271", self.run_it("create", "server", "c"))
+
+    def test_ports_differ_when_made_at_the_same_time(self):
+        program = self.make_server_program()
+        with ThreadPoolExecutor() as pool:
+            list(pool.map(lambda n: self.run_it("create", "server", f"s{n}", f"program={program}"), range(5)))
+        ports = {json.loads(path.read_text())["port"] for path in self.home.glob("*/instance.json")}
+        self.assertEqual(len(ports), 5)
 
     def test_locks(self):
         self.client()

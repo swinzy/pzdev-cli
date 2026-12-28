@@ -140,7 +140,7 @@ def warn_empty(project):
                 warn(f"{prefix}{field}: no such file: {path}")
 
 
-def install_test(instance, sources):
+def install_test(instance, sources, is_quiet=False):
     """Copies the mods of these folders into the client's mods folder."""
     mods = [mod for source in sources for mod in find_mods(source)]
     if len({mod.name for mod in mods}) != len(mods):
@@ -149,7 +149,8 @@ def install_test(instance, sources):
     for mod in mods:
         target = instance.mods / mod.name
         replace(mod, target)
-        say(f"installed {mod_id(mod)} -> {target}")
+        if not is_quiet:
+            say(f"installed {mod_id(mod)} -> {target}")
     for mod in mods:
         found = pzserver.read_mod(mod)
         if found.build41_only:

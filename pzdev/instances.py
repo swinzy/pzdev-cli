@@ -10,12 +10,14 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from pzserver import Problem, Process, SandboxFile, Server
 
+from .bridge import MOD_ID, Bridge, mod_folder
 from .client import Client, check_program, find_program
 
 MAIN = "main"
@@ -24,7 +26,7 @@ FIRST_PORT, PORT_STEP = 16261, 10
 MAX_RESET_ID = 1_000_000_000
 # For a new server: closed to the outside, open to everybody who can reach it.
 SERVER_INI = {"Public": "false", "Open": "true", "UPnP": "false", "RCONPort": "0", "PauseEmpty": "true"}
-SETTINGS = {"client": ("program", "steam", "memory", "args"), "server": ("program", "steam", "memory", "port")}
+SETTINGS = {"client": ("program", "steam", "memory", "args"), "server": ("program", "steam", "memory", "port", "bridge")}
 
 
 def home():
@@ -63,12 +65,14 @@ class Instance:
         self.data = zomboid() if self.is_main else self.folder / "data"
         self.mods, self.workshop = self.data / "mods", self.data / "Workshop"
         self.password_path = self.folder / "admin-password"
+        self.account_path = self.folder / "account-password"
         program, steam, memory = (self.settings.get(key) for key in ("program", "steam", "memory"))
         args = shlex.split(self.settings.get("args", ""))
         # Whether a test mod wins over the same mod in the Workshop folder.
         self.is_test_first = not self.is_main and "-modfolders" not in args
         self.server = None
         if self.kind == "server":
+            self.settings.setdefault("bridge", False)
             port = self.settings["port"]
             self.control = Process(program, self.data, name, state=self.folder / "state", port=port, udp_port=port + 1,
                                    steam=steam, memory=memory)
@@ -77,6 +81,8 @@ class Instance:
             self.control = Client(self.data)
         else:
             self.control = Client(self.data, program, steam, memory, args, self.folder / "client.log")
+        # The real client never gets one.
+        self.bridge = None if self.is_main else Bridge(self.data, self.control.is_running)
 
     def check_kind(self, kind):
         if self.kind != kind:
@@ -148,7 +154,17 @@ class Instance:
                 _set(settings, key, value)
         for file in files.values():
             file.save()
+        if self.server and settings["bridge"] != self.settings["bridge"]:
+            self.install_bridge() if settings["bridge"] else self.remove_bridge()
         _write_json(self.folder / "instance.json", settings)
+
+    def install_bridge(self):
+        with mod_folder() as folder:
+            self.server.add_local(folder)
+
+    def remove_bridge(self):
+        if MOD_ID in self.server.mods() or any(mod.id == MOD_ID for mod in self.server.local_mods()):
+            self.server.remove(MOD_ID)
 
     def _settings_file(self, area):
         if area == "ini":
@@ -161,10 +177,11 @@ class Instance:
         """For the first start of a server. It is kept in a file that only the user can read."""
         if self.server.db_path.exists():
             return None
-        if not self.password_path.exists():
-            with open(os.open(self.password_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-                file.write(secrets.token_urlsafe(12) + "\n")
-        return self.password_path.read_text("utf-8").strip()
+        return _secret(self.password_path)
+
+    def account_password(self):
+        """For the account that this client makes on servers without Steam."""
+        return _secret(self.account_path)
 
     def delete_world(self):
         """The next start of the server makes a new world. Settings, mods and accounts stay."""
@@ -181,6 +198,14 @@ class Instance:
         shutil.rmtree(self.folder)
 
 
+def _secret(path):
+    """A password that is made once and kept in a file that only the user can read."""
+    if not path.exists():
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+            file.write(secrets.token_urlsafe(12) + "\n")
+    return path.read_text("utf-8").strip()
+
+
 def _set(settings, key, value):
     kind = settings["kind"]
     if key not in SETTINGS[kind]:
@@ -188,9 +213,9 @@ def _set(settings, key, value):
         raise Problem(f"A {kind} has no setting {key}. It has: {', '.join(SETTINGS[kind])}{more}.")
     if key == "program":
         settings[key] = str(check_program(kind, value))
-    elif key == "steam":
+    elif key in ("steam", "bridge"):
         if value not in ("on", "off"):
-            raise Problem("steam has to be on or off.")
+            raise Problem(f"{key} has to be on or off.")
         settings[key] = value == "on"
     elif key == "memory":
         if value and not re.fullmatch("[1-9][0-9]*[mMgG]", value):
@@ -220,18 +245,39 @@ def names():
 def free_port():
     used = [Instance(name).settings.get("port") for name in names()]
     port = FIRST_PORT
-    while any(other is not None and abs(other - port) < 2 for other in used):
+    while any(other is not None and abs(other - port) < 2 for other in used) or not _is_free(port):
         port += PORT_STEP
     return port
 
 
+def _is_free(port):
+    """Whether no other program uses the port now, such as a server that pz-dev does not know."""
+    for number in (port, port + 1):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.bind(("", number))
+            except OSError:
+                return False
+    return True
+
+
 def create(kind, name, changes):
+    home().mkdir(parents=True, exist_ok=True)
+    folder = os.open(home(), os.O_RDONLY)
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX)  # two at the same time would choose the same port
+        return _create(kind, name, changes)
+    finally:
+        os.close(folder)
+
+
+def _create(kind, name, changes):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}", name):
         raise Problem("The name can only have letters, digits, - and _.")
     if (home() / name).exists() or name == MAIN:
         raise Problem(f"There is already an instance {name}.")
     settings = {"kind": kind, "program": None, "steam": True, "memory": None}
-    settings.update({"port": free_port()} if kind == "server" else {"args": ""})
+    settings.update({"port": free_port(), "bridge": False} if kind == "server" else {"args": ""})
     own = [(key, value) for key, value in changes if key in SETTINGS[kind]]
     for key, value in own:
         _set(settings, key, value)
@@ -242,7 +288,6 @@ def create(kind, name, changes):
             raise Problem(f"Steam's copy of {what} was not found. Give its folder with program=FOLDER.")
         settings["program"] = str(program)
     folder = home() / name
-    home().mkdir(parents=True, exist_ok=True)
     folder.mkdir(mode=0o700)
     try:
         _write_json(folder / "instance.json", settings)
@@ -253,6 +298,8 @@ def create(kind, name, changes):
             for key, value in SERVER_INI.items():
                 ini.set(key, value, create=True)
             ini.save()
+            if settings["bridge"]:
+                instance.install_bridge()
         instance.edit([change for change in changes if change not in own])
     except BaseException:
         shutil.rmtree(folder, ignore_errors=True)
