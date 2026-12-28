@@ -29,19 +29,24 @@ pz-dev create server srv1 steam=off        # Steam's "Project Zomboid Dedicated 
 pz-dev edit test1                          # show the settings
 pz-dev edit test1 memory=4g steam=off
 pz-dev edit srv1 port=16300 ini.PVP=false sandbox.ZombieLore.Speed=2
+pz-dev edit srv1 sandbox=my_SandboxVars.lua  # copy a whole file
 pz-dev delete test1
 
 pz-dev start srv1
 pz-dev send srv1 players
 pz-dev log srv1 -f
 pz-dev stop srv1
+pz-dev start srv1 --new-world              # without this it goes on with the old world
+pz-dev kill srv1                           # like a crash: nothing is saved
 ```
 
 - **Stopping a client loses what is not saved**, because the game cannot be told to save from outside. For `main` this needs `--force`.
 - A client with `steam=on` needs a running Steam. `main` and such a client can run at the same time, but **start `main` first**: Steam does not start the game while another client uses Steam.
 - `args` of a client are more options for the game, such as `args="-debug"`.
 - The first start of a server makes a password for the user `admin` and keeps it in the file `admin-password` of the instance.
-- A server's UDP port is its `port` plus 1. Sandbox options exist after its first start.
+- A server's UDP port is its `port` plus 1. Single sandbox options can be changed after its first start or after `sandbox=FILE`.
+- `--new-world` deletes the world without asking. Settings, mods and accounts stay.
+- For tests that hook into the server's Java code, `start` also takes `--classpath PATH`, `--main CLASS` and `-D KEY=VALUE`. They count for that start only.
 
 ## Mods
 Without `-i` a command is for `main`. `-i` can be given several times.

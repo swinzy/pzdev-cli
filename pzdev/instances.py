@@ -14,13 +14,14 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from pzserver import Problem, Process, Server
+from pzserver import Problem, Process, SandboxFile, Server
 
 from .client import Client, check_program, find_program
 
 MAIN = "main"
 KINDS = ("client", "server")
 FIRST_PORT, PORT_STEP = 16261, 10
+MAX_RESET_ID = 1_000_000_000
 # For a new server: closed to the outside, open to everybody who can reach it.
 SERVER_INI = {"Public": "false", "Open": "true", "UPnP": "false", "RCONPort": "0", "PauseEmpty": "true"}
 SETTINGS = {"client": ("program", "steam", "memory", "args"), "server": ("program", "steam", "memory", "port")}
@@ -126,7 +127,7 @@ class Instance:
     # Settings
 
     def edit(self, changes):
-        """changes: [(key, value)]; ini.NAME and sandbox.NAME are a server's own settings."""
+        """changes: [(key, value)]; ini.NAME, sandbox.NAME and sandbox (a file to copy) are a server's own settings."""
         if self.is_main:
             raise Problem("main is the real client. Its settings are in Steam and in the game.")
         if self.control.is_running():
@@ -140,6 +141,9 @@ class Instance:
                 # A new server's ini has only a few lines until its first start.
                 is_new = area == "ini" and not self.server.db_path.exists()
                 files[area].set(name, value, create=is_new)
+            elif self.server and key == "sandbox":
+                files[key] = SandboxFile(Path(value).expanduser())
+                files[key].path = self.server.sandbox_path
             else:
                 _set(settings, key, value)
         for file in files.values():
@@ -162,6 +166,17 @@ class Instance:
                 file.write(secrets.token_urlsafe(12) + "\n")
         return self.password_path.read_text("utf-8").strip()
 
+    def delete_world(self):
+        """The next start of the server makes a new world. Settings, mods and accounts stay."""
+        self.server.check_stopped()
+        ini = self.server.ini()
+        if "ResetID" in ini:
+            # Clients compare it to find out that what they keep of the old world is out of date.
+            ini.set("ResetID", str(secrets.randbelow(MAX_RESET_ID)))
+            ini.save(backup=False)
+        if self.server.saves_path.exists():
+            shutil.rmtree(self.server.saves_path)
+
     def delete(self):
         shutil.rmtree(self.folder)
 
@@ -169,7 +184,7 @@ class Instance:
 def _set(settings, key, value):
     kind = settings["kind"]
     if key not in SETTINGS[kind]:
-        more = ", ini.NAME, sandbox.NAME" if kind == "server" else ""
+        more = ", ini.NAME, sandbox.NAME, sandbox" if kind == "server" else ""
         raise Problem(f"A {kind} has no setting {key}. It has: {', '.join(SETTINGS[kind])}{more}.")
     if key == "program":
         settings[key] = str(check_program(kind, value))

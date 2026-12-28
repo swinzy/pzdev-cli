@@ -95,6 +95,11 @@ def do_delete(args):
 
 def do_start(args):
     instance = Instance(args.instance)
+    if args.new_world or args.classpath or args.main or args.define:
+        instance.check_kind("server")
+    for path in args.classpath:
+        if not path.exists():
+            raise Problem(f"No such file or folder: {path}")
     with instance.changing(args.label):
         if not instance.server:
             instance.control.start()
@@ -102,6 +107,11 @@ def do_start(args):
             return
         if instance.control.is_running():
             raise Problem("The server is already running.")
+        instance.control.classpath = [path.resolve() for path in args.classpath]
+        instance.control.main_class = args.main
+        instance.control.java_args = [f"-D{define}" for define in args.define]
+        if args.new_world:
+            instance.delete_world()
         password = instance.admin_password()
         say(f"Starting {instance.name} ...")
         try:
@@ -127,6 +137,17 @@ def do_stop(args):
         if ended and ended != "quit":
             warn(f"it was ended with {ended}; the last changes may not be saved.")
     say(f"stopped {instance.name}")
+
+
+def do_kill(args):
+    instance = Instance(args.instance)
+    if instance.is_main:
+        raise Problem("main is the real client. pz-dev does not simulate a crash of it.")
+    with instance.changing(args.label):
+        if not instance.control.is_running():
+            raise Problem(f"{instance.name} is not running.")
+        instance.control.kill()
+    say(f"killed {instance.name}; nothing was saved")
 
 
 def do_send(args):
@@ -532,12 +553,22 @@ def parser():
     for command in (create, edit):
         command.add_argument("settings", nargs="*", metavar="KEY=VALUE",
                              help="client: program steam memory args; server: program steam memory port ini.NAME "
-                                  "sandbox.NAME")
+                                  "sandbox.NAME sandbox=FILE")
     add(groups, "delete", do_delete, "delete an instance with its saves and mods", "one", True).add_argument(
         "-y", "--yes", action="store_true", help="do not ask")
-    add(groups, "start", do_start, "start an instance", "one", True)
+    start = add(groups, "start", do_start, "start an instance", "one", True)
+    server_only = start.add_argument_group("only for a server, and only for this start")
+    server_only.add_argument("--new-world", action="store_true",
+                             help="delete the old world first; settings, mods and accounts stay")
+    server_only.add_argument("--classpath", type=Path, action="append", default=[], metavar="PATH",
+                             help="Java classes to use before the game's; can be given several times")
+    server_only.add_argument("--main", metavar="CLASS",
+                             help="Java class to start; it has to call zombie.network.GameServer.main")
+    server_only.add_argument("-D", dest="define", action="append", default=[], metavar="KEY=VALUE",
+                             help="Java system property; can be given several times")
     add(groups, "stop", do_stop, "stop an instance; a client does not save", "one", True).add_argument(
         "--force", action="store_true", help="end it if it does not stop by itself")
+    add(groups, "kill", do_kill, "end an instance at once without saving, like a crash", "one", True)
     add(groups, "send", do_send, "send a command to a server's console", "one", True).add_argument("text", nargs="+")
     log = add(groups, "log", do_log, "show the log of an instance", "one")
     log.add_argument("-n", "--lines", type=positive, default=50, help="how many lines (default: 50)")

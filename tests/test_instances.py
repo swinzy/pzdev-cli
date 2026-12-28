@@ -142,6 +142,63 @@ class InstancesTest(CommandTest):
         self.assertIn("Start the server once", self.run_it("edit", "srv1", "sandbox.Zombies=1", code=1))
         self.assertNotIn("password", self.run_it("start", "srv1"))
 
+    def test_new_world_and_crash(self):
+        self.server("ini.MaxPlayers=8")
+        data = self.home / "srv1/data"
+        world, ini = data / "Saves/Multiplayer/srv1/map.bin", data / "Server/srv1.ini"
+        self.assertIn("not running", self.run_it("kill", "srv1", code=1))
+        self.run_it("start", "srv1")
+        self.write(world, "")
+        self.assertIn("already running", self.run_it("start", "srv1", "--new-world", code=1))
+        self.assertIn("nothing was saved", self.run_it("kill", "srv1"))
+        self.assertNotIn("command quit", self.run_it("log", "srv1"))
+        self.run_it("start", "srv1")
+        self.assertTrue(world.exists())
+        self.run_it("stop", "srv1")
+        ini.write_text(ini.read_text() + "ResetID=5\n")
+        self.run_it("mods", "install", "proj", "-i", "srv1")
+        self.run_it("start", "srv1", "--new-world")
+        self.assertFalse(world.exists())
+        self.assertNotIn("ResetID=5\n", ini.read_text())
+        self.assertIn("MaxPlayers=8", ini.read_text())
+        self.assertTrue((data / "mods/Alpha").is_dir() and (data / "db/srv1.db").exists())
+
+    def test_kill_client(self):
+        self.client()
+        for option in (["--new-world"], ["--main", "X"], ["-D", "a=b"], ["--classpath", "."]):
+            self.assertIn("only for a server", self.run_it("start", "test1", *option, code=1))
+        self.run_it("start", "test1")
+        self.run_it("kill", "test1")
+        self.assertRegex(self.run_it("list"), r"test1 +client +stopped")
+        self.assertIn("real client", self.run_it("kill", "main", code=1))
+
+    def test_java_options_count_for_one_start(self):
+        self.server()
+        (self.root / "classes").mkdir()
+        self.assertIn("No such", self.run_it("start", "srv1", "--classpath", "nowhere", code=1))
+        self.run_it("start", "srv1", "--classpath", "classes", "--main", "my.Hook", "-D", "a=b c", "-D", "d=e")
+        log = self.run_it("log", "srv1", "-n", "1000")
+        for part in ("-Da=b c -Dd=e -cp", f"{self.root}/classes:java/. my.Hook"):
+            self.assertIn(part, log)
+        self.assertRegex(self.run_it("list"), r"srv1 +server +running")
+        self.run_it("stop", "srv1")
+        self.run_it("start", "srv1")
+        self.assertIn(" zombie.network.GameServer ", self.run_it("log", "srv1", "-n", "1000"))
+
+    def test_sandbox_file(self):
+        self.write(self.root / "box.lua", "SandboxVars = {\n    VERSION = 6,\n    Zombies = 4,\n}\n")
+        self.write(self.root / "broken.lua", "nonsense")
+        self.server("sandbox=box.lua")
+        target = self.home / "srv1/data/Server/srv1_SandboxVars.lua"
+        self.assertEqual(target.read_text(), (self.root / "box.lua").read_text())
+        self.run_it("edit", "srv1", "sandbox.Zombies=1")
+        for wrong in ("broken.lua", "nowhere.lua"):
+            self.run_it("edit", "srv1", f"sandbox={wrong}", code=1)
+        self.assertIn("Zombies = 1,", target.read_text())
+        self.run_it("edit", "srv1", "sandbox=box.lua", "sandbox.Zombies=2")
+        self.assertIn("Zombies = 2,", target.read_text())
+        self.assertIn("Zombies = 4,", (self.root / "box.lua").read_text())
+
     def test_mods_of_several_instances(self):
         self.server()
         self.client()

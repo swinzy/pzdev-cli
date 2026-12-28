@@ -150,6 +150,17 @@ class Client:
                 time.sleep(POLL_SECONDS)
         raise Problem("The client is still running." + ("" if force else " Use --force to end it."))
 
+    def kill(self):
+        """Ends the client at once, as a crash would."""
+        pid = self.pid()
+        if pid is not None:
+            os.kill(pid, signal.SIGKILL)
+        deadline = time.monotonic() + STOP_SECONDS
+        while self.is_running():
+            if time.monotonic() > deadline:
+                raise Problem("The client's process cannot be ended.")
+            time.sleep(POLL_SECONDS)
+
 
 def check_program(kind, path):
     """The folder to store for a program=... that the user gave."""
