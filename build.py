@@ -1,0 +1,24 @@
+#!/usr/bin/env python3
+"""Builds dist/pz-dev: the whole tool, with the pzserver package, as one file that Python runs directly."""
+import shutil
+import sys
+import tempfile
+import zipapp
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TARGET = HERE / "dist" / "pz-dev"
+# In this project once it has pz-server as a submodule, until then next to it.
+PZSERVER = next((folder / "pzserver" for folder in (HERE / "pzserver-cli", HERE.parent / "pzserver-cli")
+                 if (folder / "pzserver" / "__init__.py").is_file()), None)
+if not PZSERVER:
+    sys.exit("The project pzserver-cli is neither in this folder nor next to it.")
+
+with tempfile.TemporaryDirectory() as temp:
+    for package in (HERE / "pzdev", PZSERVER):
+        shutil.copytree(package, Path(temp) / package.name, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(HERE / "pzdev" / "__main__.py", temp)
+    shutil.copy(PZSERVER.parent / "LICENSE", Path(temp) / "pzserver" / "LICENSE")
+    TARGET.parent.mkdir(exist_ok=True)
+    zipapp.create_archive(temp, TARGET, interpreter="/usr/bin/env python3", compressed=True)
+print(TARGET)

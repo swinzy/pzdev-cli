@@ -1,0 +1,718 @@
+#!/usr/bin/env python3
+"""Install Project Zomboid mods from a folder, for a local test or for publishing, and remove them again.
+
+  pzmod test PATH...      copy mods to ~/Zomboid/mods
+  pzmod publish PATH      copy a project to ~/Zomboid/Workshop, ready for the game's upload screen
+  pzmod remove MOD...     remove mods installed by either one (--test or --publish: only that kind)
+  pzmod list              show what is installed
+  pzmod info TARGET       show title, tags, IDs, descriptions, images and so on
+  pzmod get TARGET FIELD  print one of them; an image goes to a pipe or file
+  pzmod set TARGET FIELD [VALUE]
+                          change one of them; without VALUE it is read from a pipe or file
+
+PATH is a project (with Contents/mods), a single mod, or a folder of mods. A relative PATH starts at
+$PZMOD_SOURCE if that is set; ./PATH and ../PATH always start at the current folder.
+MOD is a mod ID or the name of an installed folder.
+TARGET is a PATH, or a MOD if there is no such folder.
+FIELD is one of:
+  workshop.txt  workshop.title workshop.description workshop.tags workshop.visibility workshop.id
+  mod.info      mod.name mod.id mod.description mod.author mod.modversion mod.versionMin mod.versionMax
+                mod.url mod.category mod.require mod.incompatible mod.loadModAfter mod.loadModBefore
+  PNG images    workshop.preview mod.poster mod.icon
+
+  pzmod set MyMod workshop.tags "Build 42;Items"
+  pzmod set MyMod workshop.description < description.txt
+  pzmod get MyMod mod.poster > poster.png
+
+$PZMOD_ZOMBOID replaces ~/Zomboid.
+"""
+import argparse
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+# What the game's upload screen refuses.
+FORBIDDEN = (".exe", ".dll", ".bat", ".app", ".dylib", ".sh", ".so", ".zip")
+CONTENT_FOLDERS = {"mods", "buildings", "creative"}
+MAX_PREVIEW_BYTES = 1024000
+TEMP_PREFIX = ".pzmod-"
+
+WORKSHOP_KEYS = ("title", "description", "tags", "visibility", "id")
+MOD_KEYS = ("name", "id", "description", "author", "modversion", "versionMin", "versionMax", "url", "category",
+            "require", "incompatible", "loadModAfter", "loadModBefore")
+IMAGES = ("workshop.preview", "mod.poster", "mod.icon")
+FIELDS = (*(f"workshop.{key}" for key in WORKSHOP_KEYS), *(f"mod.{key}" for key in MOD_KEYS), *IMAGES)
+# Publishing warns when one of these is empty. The other fields are only for mods that need them.
+EXPECTED_MOD_KEYS = ("name", "description", "author", "modversion", "versionMin")
+VISIBILITIES = ("public", "friendsOnly", "private", "unlisted")
+# From the game's media/WorkshopTags.txt (42.23.0).
+TAGS = {"Build 40", "Build 41", "Build 42", "Animals", "Audio", "Balance", "Building", "Clothing/Armor", "Farming",
+        "Food", "Framework", "Hardmode", "Interface", "Items", "Language/Translation", "Literature", "Map",
+        "Military", "Misc", "Models", "Multiplayer", "Pop Culture", "Realistic", "Silly/Fun", "Skills", "Textures",
+        "Traits", "Vehicles", "QoL", "WIP"}
+# The game looks for these anywhere in a line of mod.info, in this order, and takes the first that fits.
+GAME_KEY_ORDER = ("name", "poster", "description", "require", "incompatible", "loadModAfter", "loadModBefore",
+                  "author", "modversion", "icon", "category", "url", "pack", "tiledef")
+
+
+class Problem(Exception):
+    pass
+
+
+def zomboid():
+    return Path(os.environ.get("PZMOD_ZOMBOID") or "~/Zomboid").expanduser()
+
+
+def test_root():
+    return zomboid() / "mods"
+
+
+def publish_root():
+    return zomboid() / "Workshop"
+
+
+def find_source(text):
+    path = Path(text).expanduser()
+    prefix = os.environ.get("PZMOD_SOURCE")
+    if prefix and not path.is_absolute() and text.split("/")[0] not in (".", ".."):
+        path = Path(prefix).expanduser() / path
+    path = Path(os.path.abspath(path))
+    if not path.is_dir():
+        hint = "" if prefix else " (PZMOD_SOURCE is not set)"
+        raise Problem(f"no such folder: {path}{hint}")
+    return path
+
+
+def read_value(path, key):
+    """The value of the first 'key=' line, or None."""
+    try:
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            name, equals, value = line.partition("=")
+            if equals and name.strip() == key:
+                return value.strip() or None
+    except OSError:
+        pass
+    return None
+
+
+def info_file(folder):
+    """The mod.info with the mod's ID: from the newest version folder, else common, else the mod's own folder."""
+    def rank(path):
+        name = path.parent.name
+        version = tuple(map(int, name.split("."))) if re.fullmatch(r"[0-9]+(\.[0-9]+)*", name) else ()
+        return version, name == "common"
+
+    for info in [*sorted(folder.glob("*/mod.info"), key=rank, reverse=True), folder / "mod.info"]:
+        if read_value(info, "id"):
+            return info
+    return None
+
+
+def mod_id(folder):
+    """The ID of the mod in this folder, or None if it is not a mod."""
+    info = info_file(folder)
+    return read_value(info, "id") if info else None
+
+
+def mods_in(folder):
+    if not folder.is_dir():
+        return []
+    folders = [f for f in sorted(folder.iterdir()) if f.is_dir() and not f.name.startswith(".")]
+    return [f for f in folders if mod_id(f)]
+
+
+def find_mods(source):
+    if (source / "Contents" / "mods").is_dir():
+        mods = mods_in(source / "Contents" / "mods")
+    elif mod_id(source):
+        mods = [source]
+    else:
+        mods = mods_in(source)
+    if not mods:
+        raise Problem(f"no mods in {source}")
+    return mods
+
+
+def delete(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def replace(source, target):
+    """Copies first and swaps afterwards, so that a failed copy leaves the old one in place."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists() and os.path.samefile(source, target):
+        raise Problem(f"source and target are the same: {target}")
+    temp = Path(tempfile.mkdtemp(prefix=TEMP_PREFIX, dir=target.parent))
+    try:
+        new = temp / "new"
+        if source.is_dir():
+            shutil.copytree(source, new)
+        else:
+            shutil.copy2(source, new)
+        if target.exists() or target.is_symlink():
+            target.rename(temp / "old")
+        try:
+            new.rename(target)
+        except OSError:
+            if (temp / "old").exists():
+                (temp / "old").rename(target)
+            raise
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+
+
+def staged_folders():
+    """Workshop folders with the mods in them."""
+    root = publish_root()
+    if not root.is_dir():
+        return []
+    folders = [f for f in sorted(root.iterdir()) if f.is_dir() and not f.name.startswith(".")]
+    return [(f, mods_in(f / "Contents" / "mods")) for f in folders]
+
+
+def warn(text):
+    is_colored = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
+    label = "\033[38;5;208mWarning:\033[0m" if is_colored else "Warning:"
+    print(f"{label} {text}", file=sys.stderr)
+
+
+def read_field(path, key):
+    """The value as the game puts it together from one or more lines; empty if there is none."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+    values = [value.rstrip() for name, equals, value in (line.partition("=") for line in text.split("\n"))
+              if equals and name.strip() == key]
+    if key == "description":
+        return ("\n" if path.name == "workshop.txt" else "").join(values)
+    if key == "tags":
+        return ";".join(value for value in values if value)
+    return values[-1].strip() if values else ""
+
+
+def write_file(path, data):
+    path = path.resolve()
+    temp = path.with_name(TEMP_PREFIX + path.name)
+    try:
+        temp.write_bytes(data)
+        if path.exists():
+            shutil.copymode(path, temp)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def write_field(path, key, values):
+    """Replaces all lines of this key and keeps every other line as it is."""
+    try:
+        text = path.read_bytes().decode("utf-8") if path.exists() else "version=1\n"
+    except UnicodeDecodeError:
+        raise Problem(f"not UTF-8, so not changed: {path}") from None
+    end = "\r\n" if "\r\n" in text else "\n"
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    lines = [line.removesuffix("\r") for line in lines]
+    old = [i for i, line in enumerate(lines) if "=" in line and line.partition("=")[0].strip() == key]
+    position = old[0] if old else len(lines)
+    lines = [line for i, line in enumerate(lines) if i not in old]
+    lines[position:position] = [f"{key}={value}" for value in values]
+    write_file(path, "".join(line + end for line in lines).encode("utf-8"))
+
+
+def image_file(project, mod, field):
+    """Where the image is, or should be. None if mod.info does not name one."""
+    if field == "workshop.preview":
+        return project / "preview.png"
+    info = info_file(mod)
+    name = read_value(info, field.removeprefix("mod."))
+    if not name:
+        return None
+    places = [info.parent / name, mod / "common" / name]
+    return next((place for place in places if place.is_file()), places[0])
+
+
+def workshop_values(project):
+    return {f"workshop.{key}": read_field(project / "workshop.txt", key) for key in WORKSHOP_KEYS}
+
+
+def mod_values(mod):
+    info = info_file(mod)
+    return {f"mod.{key}": read_field(info, key) for key in MOD_KEYS}
+
+
+def image_bytes(path):
+    return path.read_bytes() if path and path.is_file() else b""
+
+
+def shorten(value):
+    line = " ".join(value.split())
+    return (line[:57] + "..." if len(line) > 60 else line) or "(empty)"
+
+
+def differences(old, new):
+    """One line for each field that differs."""
+    lines = []
+    for field in new:
+        if old[field] != new[field]:
+            before, after = shorten(old[field]), shorten(new[field])
+            is_long = field.endswith(".description") and old[field] and new[field]
+            lines.append(f"{field}: text differs" if is_long or before == after else f"{field}: {before} -> {after}")
+    return lines
+
+
+def content_changes(project, target):
+    """What this publish changes in mod.info and the images, compared with the installed copy."""
+    if not (target / "Contents").is_dir():
+        return []
+    lines = []
+    old_mods = {mod_id(mod): mod for mod in mods_in(target / "Contents" / "mods")}
+    new_mods = {mod_id(mod): mod for mod in find_mods(project)}
+    lines += [f"mod added: {found}" for found in new_mods if found not in old_mods]
+    lines += [f"mod removed: {found}" for found in old_mods if found not in new_mods]
+    for found, new in new_mods.items():
+        if found in old_mods:
+            old = old_mods[found]
+            changed = differences(mod_values(old), mod_values(new))
+            changed += [f"{field}: image differs" for field in ("mod.poster", "mod.icon")
+                        if image_bytes(image_file(target, old, field)) != image_bytes(image_file(project, new, field))]
+            lines += [f"{found}: {line}" if len(new_mods) > 1 else line for line in changed]
+    preview = image_bytes(project / "preview.png")
+    if preview and preview != image_bytes(target / "preview.png"):
+        lines.append("workshop.preview: image differs")
+    return lines
+
+
+def warn_empty(project):
+    """Warns about everything that is empty in what the game would upload."""
+    notes = {"workshop.id": "the game will create a new Workshop item", "workshop.visibility": "the game uses public"}
+    for field, value in workshop_values(project).items():
+        if not value.strip():
+            warn(f"{field} is empty" + (f"; {notes[field]}" if field in notes else ""))
+    mods = find_mods(project)
+    for mod in mods:
+        prefix = f"{mod_id(mod)}: " if len(mods) > 1 else ""
+        values = mod_values(mod)
+        for key in EXPECTED_MOD_KEYS:
+            if not values[f"mod.{key}"].strip():
+                warn(f"{prefix}mod.{key} is empty")
+        for field in ("mod.poster", "mod.icon"):
+            path = image_file(project, mod, field)
+            if not path:
+                warn(f"{prefix}{field} is empty")
+            elif not path.is_file():
+                warn(f"{prefix}{field}: no such file: {path}")
+
+
+def install_test(args):
+    mods = [mod for text in args.paths for mod in find_mods(find_source(text))]
+    names = [mod.name for mod in mods]
+    if len(set(names)) != len(names):
+        raise Problem("two of these mods have the same folder name")
+    staged = {mod_id(mod): folder for folder, found in staged_folders() for mod in found}
+    for mod in mods:
+        target = test_root() / mod.name
+        replace(mod, target)
+        print(f"installed {mod_id(mod)} -> {target}")
+    for mod in mods:
+        found = mod_id(mod)
+        if found in staged:
+            warn(f"the game uses {found} from {staged[found]} instead, so this copy has no effect.\n"
+                 f"         Run 'pzmod publish' to update that one, or 'pzmod remove --publish {found}'.")
+        for other in mods_in(test_root()):
+            if mod_id(other) == found and other.name != mod.name:
+                warn(f"{found} is also in {other}; the game may use that copy.")
+
+
+def png_size(data):
+    """Width and height, or None if it is not a PNG."""
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return struct.unpack(">II", data[16:24])
+
+
+def preview_problem(data):
+    if len(data) > MAX_PREVIEW_BYTES:
+        return "preview.png is larger than 1000 KB"
+    size = png_size(data)
+    if not size:
+        return "preview.png is not a PNG file"
+    if size not in ((256, 256), (512, 512)):
+        return "preview.png must be 256x256 or 512x512"
+    return None
+
+
+def check_contents(contents):
+    problems = []
+    for entry in sorted(contents.iterdir()):
+        if not entry.is_dir() or entry.name not in CONTENT_FOLDERS:
+            problems.append(f"not allowed in Contents: {entry.name}")
+    for entry in sorted((contents / "mods").iterdir()):
+        if not entry.is_dir():
+            problems.append(f"not allowed in Contents/mods: {entry.name}")
+        elif not mod_id(entry):
+            problems.append(f"no mod.info with an ID: {entry.name}")
+    for file in sorted(contents.rglob("*")):
+        if file.is_file() and file.name.endswith(FORBIDDEN) and not file.name.lower().endswith("pyramid.zip"):
+            problems.append(f"file type not allowed: {file.relative_to(contents)}")
+    return problems
+
+
+def folders_with(mods):
+    """The Workshop folders that have one of these mods."""
+    ids = {mod_id(mod) for mod in mods}
+    return [folder for folder, staged in staged_folders() if ids & {mod_id(mod) for mod in staged}]
+
+
+def pick_folder(mods, name):
+    """The Workshop folder that has one of these mods already, or a new one named after the first mod."""
+    if name:
+        if "/" in name or name.startswith("."):
+            raise Problem(f"not a folder name: {name}")
+        return publish_root() / name
+    found = folders_with(mods)
+    if len(found) > 1:
+        raise Problem("several Workshop folders have these mods, choose one with --name: "
+                      + ", ".join(folder.name for folder in found))
+    return found[0] if found else publish_root() / mods[0].name
+
+
+def check_text(source, target, is_replacing, is_forced):
+    """Refuses a project that belongs to another Workshop item, before anything is copied."""
+    if not source.is_file() or not target.is_file():
+        return
+    old, new = read_value(target, "id"), read_value(source, "id")
+    if old and old != new and (new or is_replacing):
+        text = f"{target} has the Workshop ID {old}, but the project's has {new or 'none'}."
+        if not is_forced:
+            raise Problem(f"{text} Nothing was installed. Use --force to install anyway.")
+        warn(text)
+
+
+def update_text(source, target, is_replacing):
+    """workshop.txt has the item's ID, and the game writes to it. The installed one is never lost silently."""
+    if not source.is_file():
+        return
+    if target.is_file():
+        if target.read_bytes() == source.read_bytes():
+            return
+        changed = differences(workshop_values(target.parent), workshop_values(source.parent))
+        if not is_replacing:
+            warn(f"kept {target}, which differs from the project's. Use --text to replace it.")
+            print_list("Not applied (installed -> project):", changed)
+            return
+        print_list("Changed in workshop.txt:", changed)
+    replace(source, target)
+    print(f"copied workshop.txt (Workshop ID {read_value(target, 'id') or 'none yet'})")
+
+
+def print_list(title, lines):
+    if lines:
+        print("\n  ".join([title, *lines]))
+
+
+def install_publish(args):
+    source = find_source(args.path)
+    contents = source / "Contents"
+    if not (contents / "mods").is_dir():
+        raise Problem(f"not a project with Contents/mods: {source}")
+    mods = find_mods(source)
+    problems = check_contents(contents)
+    preview = "preview.png is missing"
+    if (source / "preview.png").is_file():
+        preview = preview_problem((source / "preview.png").read_bytes())
+    if preview:
+        problems.append(preview)
+    if problems:
+        text = "the game would refuse to upload this:\n  " + "\n  ".join(problems)
+        if not args.force:
+            raise Problem(f"{text}\nUse --force to install anyway.")
+        warn(text)
+    target = pick_folder(mods, args.name)
+    check_text(source / "workshop.txt", target / "workshop.txt", args.text, args.force)
+    changed = content_changes(source, target)
+    replace(contents, target / "Contents")
+    if (source / "preview.png").is_file():
+        replace(source / "preview.png", target / "preview.png")
+    elif (target / "preview.png").is_file():
+        warn(f"kept the installed {target / 'preview.png'}")
+    print(f"installed {', '.join(mod_id(mod) for mod in mods)} -> {target}")
+    print_list("Changed since the last publish:", changed)
+    update_text(source / "workshop.txt", target / "workshop.txt", args.text)
+    warn_empty(target)
+    print("Upload it in the game: Workshop > Create and update items.")
+
+
+def confirm(question):
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def remove(args):
+    is_all = not (args.test or args.publish)
+    found = []
+    for wanted in args.mods:
+        matches = []
+        if args.test or is_all:
+            matches += [(mod, "test") for mod in mods_in(test_root()) if wanted in (mod.name, mod_id(mod))]
+        if args.publish or is_all:
+            for folder, mods in staged_folders():
+                if wanted == folder.name or wanted in [mod_id(mod) for mod in mods]:
+                    others = [mod_id(mod) for mod in mods]
+                    item = read_value(folder / "workshop.txt", "id")
+                    note = f"publish: {', '.join(others) or 'no mods'}" + (f"; Workshop ID {item}" if item else "")
+                    matches.append((folder, note))
+        if not matches:
+            raise Problem(f"not installed: {wanted}")
+        found += [match for match in matches if match not in found]
+    print("This will be deleted:")
+    for path, note in found:
+        print(f"  {path} ({note})")
+    if not args.yes and not confirm("Continue?"):
+        raise Problem("nothing deleted")
+    for path, _ in found:
+        delete(path)
+    print("deleted")
+
+
+def show(_):
+    print(f"Test ({test_root()}):")
+    for mod in mods_in(test_root()):
+        print(f"  {mod_id(mod)}")
+    print(f"Publish ({publish_root()}):")
+    for folder, mods in staged_folders():
+        item = read_value(folder / "workshop.txt", "id")
+        print(f"  {folder.name}: {', '.join(mod_id(mod) for mod in mods) or 'no mods'}"
+              + (f" (Workshop ID {item})" if item else ""))
+
+
+def find_target(text):
+    """A folder like for the other commands, or else an installed mod."""
+    try:
+        return find_source(text)
+    except Problem:
+        found = [mod for mod in mods_in(test_root()) if text in (mod.name, mod_id(mod))]
+        found += [folder for folder, mods in staged_folders()
+                  if text == folder.name or text in [mod_id(mod) for mod in mods]]
+        if not found:
+            raise
+    if len(found) > 1:
+        raise Problem("installed more than once, give one of these paths:\n  " + "\n  ".join(map(str, found)))
+    return found[0]
+
+
+def locate(args):
+    """The project and the mod that the field needs; the one it does not need is None."""
+    source = find_target(args.target)
+    if args.field.startswith("workshop."):
+        if not (source / "Contents" / "mods").is_dir():
+            raise Problem(f"{args.field} needs a project with Contents/mods: {source}")
+        return source, None
+    mods = [mod for mod in find_mods(source) if not args.mod or args.mod in (mod.name, mod_id(mod))]
+    if not mods:
+        raise Problem(f"no mod {args.mod} in {source}")
+    if len(mods) > 1:
+        raise Problem("several mods, choose one with --mod: " + ", ".join(mod_id(mod) for mod in mods))
+    return None, mods[0]
+
+
+def check_inside(path, mod):
+    """mod.info may come from anyone, so an image it names must not lead out of the mod."""
+    if not path.resolve().is_relative_to(mod.resolve()):
+        raise Problem(f"the image is outside the mod: {path}")
+
+
+def show_info(args):
+    source = find_target(args.target)
+    mods = find_mods(source)
+    is_project = (source / "Contents" / "mods").is_dir()
+
+    def show_values(values):
+        for field, value in values.items():
+            print(f"  {field}: " + (value.replace("\n", "\n      ") or "(empty)"))
+
+    def show_image(field, path):
+        if not path:
+            print(f"  {field}: (empty)")
+        elif not path.is_file():
+            print(f"  {field}: (missing) {path}")
+        else:
+            data = path.read_bytes()
+            size = png_size(data)
+            print(f"  {field}: {path} ({'x'.join(map(str, size)) if size else 'not a PNG'}, {len(data) / 1024:.0f} KB)")
+
+    print(source)
+    if is_project:
+        show_values(workshop_values(source))
+        show_image("workshop.preview", source / "preview.png")
+    for mod in mods:
+        print(f"{mod_id(mod)} ({info_file(mod)})")
+        show_values(mod_values(mod))
+        for field in ("mod.poster", "mod.icon"):
+            show_image(field, image_file(source, mod, field))
+    if is_project:
+        for folder in folders_with(mods):
+            if not folder.samefile(source):
+                changed = content_changes(source, folder)
+                if (source / "workshop.txt").is_file() and (folder / "workshop.txt").is_file():
+                    changed += differences(workshop_values(folder), workshop_values(source))
+                print_list(f"Differs from {folder} (installed -> project):", changed)
+
+
+def get_field(args):
+    project, mod = locate(args)
+    area, key = args.field.split(".")
+    if args.field in IMAGES:
+        path = image_file(project, mod, args.field)
+        if not path or not path.is_file():
+            raise Problem(f"no image for {args.field}" + (f": {path}" if path else ""))
+        if mod:
+            check_inside(path, mod)
+        if sys.stdout.isatty():
+            raise Problem(f"{args.field} is an image, send it to a file or pipe: pzmod get ... > image.png")
+        sys.stdout.buffer.write(path.read_bytes())
+        sys.stdout.buffer.flush()
+        return
+    value = read_field(project / "workshop.txt" if area == "workshop" else info_file(mod), key)
+    if value:
+        print(value)
+
+
+def set_image(project, mod, field, data):
+    if not png_size(data):
+        raise Problem("not a PNG image")
+    if field == "workshop.preview":
+        problem = preview_problem(data)
+        if problem:
+            raise Problem(f"the game would refuse this: {problem}")
+    path = image_file(project, mod, field)
+    if path:
+        if mod:
+            check_inside(path, mod)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_file(path, data)
+    else:
+        key = field.removeprefix("mod.")
+        path = info_file(mod).parent / f"{key}.png"
+        if path.exists() or path.is_symlink():
+            raise Problem(f"mod.info names no {key}, but this file exists: {path}")
+        write_file(path, data)
+        write_field(info_file(mod), key, [path.name])
+    print(f"changed {field} in {path}")
+
+
+def check_value(field, value):
+    """The value as it goes into the file. Refuses what the game would misread."""
+    key = field.split(".")[1]
+    if field == "workshop.description":
+        return value
+    if "\n" in value or "\r" in value:
+        raise Problem(f"{field} must be a single line")
+    value = value.strip()
+    if field == "workshop.tags":
+        tags = list(dict.fromkeys(tag.strip() for tag in value.split(";") if tag.strip()))
+        unknown = [tag for tag in tags if tag not in TAGS]
+        if unknown:
+            warn(f"not one of the game's tags: {', '.join(unknown)}")
+        return ";".join(tags)
+    if field == "workshop.visibility" and value not in VISIBILITIES:
+        raise Problem(f"workshop.visibility must be one of: {', '.join(VISIBILITIES)}")
+    if field == "workshop.id" and not re.fullmatch("[0-9]*", value):
+        raise Problem("workshop.id must be a number")
+    if field == "mod.id" and (not value or re.search(r"[,;\\/]", value)):
+        raise Problem("mod.id must not be empty or contain , ; \\ /")
+    if field in ("mod.versionMin", "mod.versionMax") and value and not re.fullmatch(r"[0-9]+(\.[0-9]+){1,2}", value):
+        raise Problem(f"{field} must look like 42.23.0")
+    if field.startswith("mod."):
+        end = GAME_KEY_ORDER.index(key) + 1 if key in GAME_KEY_ORDER else len(GAME_KEY_ORDER)
+        for other in GAME_KEY_ORDER[:end]:
+            if f"{other}=" in value:
+                raise Problem(f"{field} must not contain '{other}=', the game would misread it")
+    return value
+
+
+def set_field(args):
+    project, mod = locate(args)
+    area, key = args.field.split(".")
+    is_image = args.field in IMAGES
+    if args.value is not None and is_image:
+        raise Problem(f"{args.field} is an image, read it from a file or pipe: pzmod set ... < image.png")
+    if args.value is None:
+        if sys.stdin.isatty():
+            raise Problem("give a VALUE, or read it from a file or pipe")
+        data = sys.stdin.buffer.read()
+        if is_image:
+            set_image(project, mod, args.field, data)
+            return
+        try:
+            value = data.decode("utf-8-sig").replace("\r\n", "\n").rstrip("\n")
+        except UnicodeDecodeError:
+            raise Problem("the text is not UTF-8") from None
+    else:
+        value = args.value
+    value = check_value(args.field, value)
+    path = project / "workshop.txt" if area == "workshop" else info_file(mod)
+    old = read_field(path, key)
+    if args.field == "mod.id" and value != old:
+        warn("a published mod must keep its ID: saves and servers refer to it")
+    # An empty 'require=' line would be a dependency without a name, so in mod.info the line goes away.
+    write_field(path, key, value.split("\n") if value or area == "workshop" else [])
+    print(f"changed {args.field} in {path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="pzmod", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+    command = commands.add_parser("test", help="install mods for a local test")
+    command.add_argument("paths", nargs="+", metavar="PATH")
+    command.set_defaults(run=install_test)
+    command = commands.add_parser("publish", help="install a project for uploading")
+    command.add_argument("path", metavar="PATH")
+    command.add_argument("--name", help="folder in Zomboid/Workshop; by default the one that has the mod, or its name")
+    command.add_argument("--text", action="store_true", help="replace an installed workshop.txt that differs")
+    command.add_argument("--force", action="store_true",
+                         help="install even if the game would refuse the upload or the Workshop IDs differ")
+    command.set_defaults(run=install_publish)
+    command = commands.add_parser("remove", help="remove installed mods")
+    command.add_argument("mods", nargs="+", metavar="MOD")
+    kind = command.add_mutually_exclusive_group()
+    kind.add_argument("--test", action="store_true", help="only the test copy")
+    kind.add_argument("--publish", action="store_true", help="only the copy for uploading")
+    command.add_argument("-y", "--yes", action="store_true", help="do not ask")
+    command.set_defaults(run=remove)
+    command = commands.add_parser("list", help="show installed mods")
+    command.set_defaults(run=show)
+    command = commands.add_parser("info", help="show title, tags, IDs, descriptions, images and so on")
+    command.add_argument("target", metavar="TARGET")
+    command.set_defaults(run=show_info)
+    for name, run, text in (("get", get_field, "print one field, or send an image to a pipe or file"),
+                            ("set", set_field, "change one field")):
+        command = commands.add_parser(name, help=text, epilog="fields: " + " ".join(FIELDS))
+        command.add_argument("target", metavar="TARGET")
+        command.add_argument("field", metavar="FIELD", choices=FIELDS)
+        if name == "set":
+            command.add_argument("value", nargs="?", metavar="VALUE", help="without it, read from a pipe or file")
+        command.add_argument("--mod", metavar="MOD", help="which mod, if there are several")
+        command.set_defaults(run=run)
+    args = parser.parse_args()
+    try:
+        args.run(args)
+    except (Problem, OSError, shutil.Error) as problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
