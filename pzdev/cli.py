@@ -6,13 +6,13 @@ import shutil
 import sys
 import time
 from collections import deque
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 
 import pzserver
 from pzserver import Problem, StartTimeout, redact
 
-from . import __version__, instances, play
+from . import __version__, instances, limits, play
 from .console import confirm_delete, print_list, say, warn
 from .eula import do_eula
 from .fields import (FIELDS, IMAGES, TAGS, check_inside, check_value, content_changes, differences, find_mods, find_source,
@@ -24,6 +24,7 @@ from .luatext import ascii_source
 from .testrun import PASSED, TestFile, run_file
 
 FOLLOW_SECONDS = 0.5
+WAIT_HELP = "how long to wait if too many instances run (default: as long as it takes; 0: not at all)"
 
 DESCRIPTION = """Manage Project Zomboid clients, test servers and mods in development.
 
@@ -44,7 +45,8 @@ def do_list(args):
         lock = instance.lock
         rows.append((name, instance.kind, f"running ({pid})" if pid else "stopped",
                      f"port {instance.settings['port']}" if instance.server else "",
-                     f"locked by \"{lock['label']}\" since {lock['since']}" if lock else ""))
+                     f"locked by \"{lock['label']}\" since {lock['since']}" if lock
+                     else f"kept{limits.owner(instance.kept)}" if instance.kept else ""))
     widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
     for row in rows:
         say("  ".join(text.ljust(width) for text, width in zip(row, widths)).rstrip())
@@ -107,9 +109,23 @@ def do_start(args):
     for path in args.classpath:
         if not path.exists():
             raise Problem(f"No such file or folder: {path}")
+    if instance.is_main:  # does not count
+        start(args, instance, None)
+        return
+    # Mistakes show before the waiting, and nobody else is kept out of the instance during it.
+    instance.check_lock(args.label)
+    if instance.control.is_running():
+        raise Problem(f"{instance.name} is already running.")
+    with limits.acquire({instance.name: instance.kind}, args.label, args.wait, say, bool(server)) as slots:
+        slots.give(instance)
+        start(args, instance, server)
+
+
+def start(args, instance, server):
     with instance.changing(args.label):
         if not instance.server:
             if server:
+                play.check_join(instance, server)  # it may have stopped during the waiting
                 join_server(instance, server)
                 return
             if instance.bridge:
@@ -127,8 +143,10 @@ def do_start(args):
         play.prepare_server(instance)
         password = instance.admin_password()
         say(f"Starting {instance.name} ...")
+        may_download = instance.settings["steam"] and instance.server.mod_list().items
         try:
-            instance.control.start(admin_password=password)
+            with limits.downloading(instance.settings["program"], say) if may_download else nullcontext():
+                instance.control.start(admin_password=password)
         except StartTimeout as problem:
             warn(problem)
             return
@@ -216,12 +234,12 @@ def do_test(args):
     reports = []
     for test in tests:
         tell(test.path)
-        reports.append(run_file(test, tell))
+        reports.append(run_file(test, tell, is_kept=args.keep, by=args.label, minutes=args.wait, memory=args.memory))
         steps = reports[-1]["steps"]
         passed = sum(step["status"] == PASSED for step in steps)
         tell(f"{reports[-1]['status']}: {passed} of {len(steps)} steps passed")
         if reports[-1]["kept"]:
-            tell("Kept for a closer look; delete them with pz-dev delete:")
+            tell("Kept; delete them with pz-dev delete:")
             for kept in reports[-1]["kept"]:
                 tell(f"  {kept['instance']}: {kept['folder']}")
     if args.json:
@@ -257,6 +275,18 @@ def do_log(args):
                 file.close()
                 file = open(path, encoding="utf-8", errors="replace")
                 rest = ""
+
+
+def do_limits(args):
+    if args.settings:
+        limits.change(split_settings(args.settings))
+    slots, queue = limits.overview()
+    for kind, limit in limits.read().items():
+        used = [slot for slot in slots if slot["kind"] == kind]
+        say("\n  ".join([f"{kind}s: {len(used)} running, " + (f"at most {limit}" if limit else "no limit"),
+                         *(f"{slot['instance']}{limits.owner(slot)}" for slot in used)]))
+    print_list("waiting:", [f"{number}. {entry['instance']}{limits.owner(entry)}"
+                            for number, entry in enumerate(queue, 1)])
 
 
 # Locks
@@ -583,6 +613,13 @@ def positive(text):
     return number
 
 
+def minutes(text):
+    number = float(text)
+    if not 0 <= number < 1e6:
+        raise ValueError
+    return number
+
+
 def parser():
     top = argparse.ArgumentParser(prog="pz-dev", description=DESCRIPTION,
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -618,6 +655,7 @@ def parser():
     add(groups, "delete", do_delete, "delete an instance with its saves and mods", "one", True).add_argument(
         "-y", "--yes", action="store_true", help="do not ask")
     start = add(groups, "start", do_start, "start an instance", "one", True)
+    start.add_argument("--wait", type=minutes, metavar="MINUTES", help=WAIT_HELP)
     start.add_argument("--join", metavar="SERVER", help="only for a client: join this instance")
     server_only = start.add_argument_group("only for a server, and only for this start")
     server_only.add_argument("--new-world", action="store_true",
@@ -636,10 +674,17 @@ def parser():
         "lua", metavar="LUA", help="Lua text, such as 'return getPlayer():getX()'; - reads it from a pipe")
     test = add(groups, "test", do_test, "run test files, each with its own temporary server and clients")
     test.add_argument("files", nargs="+", metavar="FILE")
+    test.add_argument("--keep", action="store_true", help="keep the server and the clients after a pass too")
+    test.add_argument("--as", dest="label", metavar="LABEL", help="who you are, for others in the queue and in list")
+    test.add_argument("--wait", type=minutes, metavar="MINUTES", help=WAIT_HELP)
+    test.add_argument("--memory", type=instances.check_memory, default="4g", metavar="SIZE",
+                      help="memory for the server, such as 8g (default: 4g)")
     test.add_argument("--json", action="store_true", help="print the results as JSON")
     log = add(groups, "log", do_log, "show the log of an instance", "one")
     log.add_argument("-n", "--lines", type=positive, default=50, help="how many lines (default: 50)")
     log.add_argument("-f", "--follow", action="store_true", help="keep showing new lines")
+    limit = add(groups, "limits", do_limits, "show or set how many instances may run at once, and show the queue")
+    limit.add_argument("settings", nargs="*", metavar="KEY=VALUE", help="servers=NUMBER clients=NUMBER; off: no limit")
     add(groups, "lock", do_lock, "let only commands with this label change an instance", "one").add_argument(
         "text", metavar="LABEL")
     add(groups, "unlock", do_unlock, "remove a lock", "one", True).add_argument(

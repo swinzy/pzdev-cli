@@ -83,6 +83,7 @@ class Client:
         self.data, self.program = Path(data), Path(program) if program else None
         self.steam, self.memory, self.args, self.output = steam, memory, tuple(args), output
         self.log_path = self.data / "console.txt"
+        self.pass_fds = ()  # open files that the game keeps open, see limits.py
         self.connect = None  # address of a server to join, for the next start
         self._child = None
 
@@ -138,7 +139,8 @@ class Client:
         try:
             with open(self.output, "wb") as output:
                 self._child = subprocess.Popen(self.command(), cwd=self.program, env=environment, start_new_session=True,
-                                               stdin=subprocess.DEVNULL, stdout=output, stderr=output)
+                                               stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                               pass_fds=self.pass_fds)
         except OSError as error:
             raise Problem(f"Cannot start the client: {error}") from None
 

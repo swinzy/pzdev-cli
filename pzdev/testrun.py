@@ -7,7 +7,7 @@ from pathlib import Path
 
 from pzserver import Problem
 
-from . import instances, play
+from . import instances, limits, play
 from .bridge import DEFAULT_TIMEOUT
 from .fields import find_mods, find_source
 from .install import install_test
@@ -75,38 +75,47 @@ class TestFile:
         self.text = ascii_source(text)
 
 
-def run_file(test, tell):
-    """tell(text): progress for a person. Returns what --json prints for this file."""
+def run_file(test, tell, is_kept=False, by=None, minutes=None, memory=None):
+    """tell(text): progress for a person. Returns what --json prints for this file.
+
+    is_kept: also after a pass. by: who runs the test. minutes: the longest wait for free slots.
+    """
     report = {"file": str(test.path), "status": ERROR, "message": None, "steps": [], "kept": []}
-    found = {}
+    found, slots = {}, None
+    prefix = f"test-{secrets.token_hex(3)}"
+    names = {name: f"{prefix}-{name}" for name in ("server", *(f"client{n + 1}" for n in range(test.clients)))}
     try:
-        _set_up(test, found, tell)
+        slots = limits.acquire({name: "server" if key == "server" else "client" for key, name in names.items()},
+                               by, minutes, lambda text: tell("  " + text.replace("\n", "\n  ")))
+        _set_up(test, names, found, slots, memory, tell)
         steps = _plan(test, found["server"])
         _run_steps(test, steps, found, report, tell)
     except Problem as problem:
         report["message"] = str(problem)
         tell(f"  error    {problem}")
     except BaseException:
-        _clean_up(found, is_kept=False, tell=tell)
+        _clean_up(found, False, by, tell)
         raise
-    is_kept = report["status"] != PASSED
-    if is_kept:
+    if report["status"] != PASSED:
+        is_kept = True
         _take_pictures(found)
-    _clean_up(found, is_kept, tell)
+    _clean_up(found, is_kept, by, tell)
+    if slots:
+        slots.close()
     if is_kept:
         report["kept"] = [{"instance": instance.name, "folder": str(instance.folder),
                            "log": str(instance.control.log_path)} for instance in found.values()]
     return report
 
 
-def _set_up(test, found, tell):
+def _set_up(test, names, found, slots, memory, tell):
     started = time.monotonic()
-    prefix, label = f"test-{secrets.token_hex(3)}", f"pz-dev test {test.path.name}"
-    found["server"] = server = instances.create("server", f"{prefix}-server", [("steam", "off"), ("bridge", "on")])
-    for number in range(1, test.clients + 1):
-        found[f"client{number}"] = instances.create("client", f"{prefix}-client{number}", [("steam", "off")])
-    for instance in found.values():
-        instance.take_lock(label)
+    for key, name in names.items():
+        own = [("bridge", "on"), ("memory", memory or "")] if key == "server" else []
+        found[key] = instance = instances.create("server" if own else "client", name, [("steam", "off"), *own])
+        instance.take_lock(f"pz-dev test {test.path.name}")
+        slots.give(instance)
+    server = found["server"]
     if test.sources:
         new, mods = server.server.plan_local(server.server.mod_list(), *test.sources)
         for mod in mods:
@@ -200,12 +209,13 @@ def _take_pictures(found):
             time.sleep(play.POLL_SECONDS)
 
 
-def _clean_up(found, is_kept, tell):
+def _clean_up(found, is_kept, by, tell):
     """Clients first, so that they leave in an orderly way."""
     for name, instance in reversed(found.items()):
         try:
             play.stop(instance, force=True)
             if is_kept:
+                instance.keep(by)
                 instance.release_lock()
             else:
                 instance.delete()

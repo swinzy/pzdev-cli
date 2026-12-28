@@ -49,6 +49,17 @@ pz-dev eula agree | disagree
 
 Your answer is kept with date and time in `~/.config/pz-dev/eula.json`. Agreeing works only in a terminal. It counts for the version of the terms in your game: when the game brings new terms, pz-dev needs a new answer. If Steam did not install the game and there is no client yet, add `--program FOLDER`. Without it, a person has to click in each new client. It never applies to `main`.
 
+### How many run at once
+```bash
+pz-dev limits                              # what runs and who waits
+pz-dev limits servers=5 clients=4          # for all instances of this user on this machine; off: no limit
+pz-dev start test1 --wait 30               # wait for 30 minutes at most
+```
+
+Without a setting there is no limit. When it is reached, `start` and `test` wait in order of arrival and show their place. A test gets the slots for its server and all its clients together. Only a client that joins a running server (`--join`) does not queue behind the others, but takes the next free slot. A slot is free as soon as the game has ended, and a place in the queue as soon as its `pz-dev` has ended. `main` does not count, nor does a game that `pz-dev` did not start.
+
+To share the limit between containers, give them the same `~/.config/pz-dev` and `~/.local/state/pz-dev`.
+
 ## Mods
 Without `-i` a command is for `main`. `-i` can be given several times.
 
@@ -88,6 +99,7 @@ pz-dev mods enable | disable | order MyMod -i srv1
 ```
 
 - Stop a server before changing its mods.
+- Servers with `steam=on` and Workshop items that share one program folder start one after another, because two downloads at once break each other. This does not cover an item that is updated while another server is already running.
 - The first start makes a password for the user `admin` and keeps it in the file `admin-password` of the instance.
 - The UDP port is `port` plus 1. Single sandbox options can be changed after the first start or after `sandbox=FILE`.
 - `--new-world` deletes the world without asking. Settings, mods and accounts stay.
@@ -112,6 +124,7 @@ return {
 
 ```bash
 pz-dev test fire.lua [more.lua ...] [--json]
+pz-dev test fire.lua --keep --as "my name"  # keep the instances; list shows for whom and since when
 ```
 
 - `clients` and `mods` have to be plain values, because `pz-dev` reads them before the game runs. List the mods that yours requires too.
@@ -119,7 +132,8 @@ pz-dev test fire.lua [more.lua ...] [--json]
 - What `check` returns, or `run` without a `check`, is in `t.results` for later steps: numbers, text, booleans and tables of these. Each step loads the file again, so local variables at its top do not last. `t.data` is a table for the functions of one step.
 - Checks: `t.equal(actual, expected)`, `t.near(actual, expected, distance)`, `t.ok(value)` and `t.fail(text)`, each with an optional text at the end.
 - Exceptions in the game's Java code do not reach Lua. `pz-dev` finds them in the log and shows them with the step, which can still pass. With `exceptions = "fail"` in a step, it fails if there was one in any instance since the step before.
-- After a step that did not pass, the rest is skipped and the instances are kept, with pictures of the clients. Otherwise they are deleted.
+- After a step that did not pass, the rest is skipped and the instances are kept, with pictures of the clients. Otherwise they are deleted, unless you give `--keep`. Kept ones are stopped, take only disk space, and stay until you delete them. For many tests in the same world, make instances of your own with `create`: `pz-dev` never deletes those.
+- The server gets 4 GB of memory; `--memory 8g` gives it more.
 - Exit code: 0 passed, 1 a step did not pass, 2 the test could not be run.
 - The game wants a real click before a client begins. Click into its window when `pz-dev` says so, or set `PZDEV_CLICK` to a command that does it. It is called every 1.5 seconds until the client is in the game, with the client's name in `PZDEV_INSTANCE` and its process ID in `PZDEV_PID`. With several clients on one screen it has to bring the right window to the front first, because a click goes to the window that is there.
 - A client that is not in the game 5 minutes after its start ends the test.
@@ -150,7 +164,7 @@ While an instance (a client or a server) is locked, every command that changes i
 
 ## Tests of pz-dev
 ```bash
-cd tests && python3 -m unittest test_mods test_instances test_eula test_bridge
+cd tests && python3 -m unittest test_mods test_instances test_eula test_bridge test_limits
 ```
 
 ## Licence

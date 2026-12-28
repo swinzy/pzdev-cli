@@ -12,6 +12,7 @@ from pathlib import Path
 
 data = Path(next(arg for arg in sys.argv if arg.startswith("-cachedir=")).partition("=")[2])
 root = data / "mod_storage/pzdev-bridge"
+writing = threading.Lock()
 mode = os.environ.get("FAKE_BRIDGE_MODE", "")
 
 
@@ -52,10 +53,11 @@ def main(role):
 
     def report():
         while True:
-            if state["name"] != "loading":
-                write(folder / "state.new", {"session": folder.name, "state": state["name"],
-                                             "reason": state["reason"], "time": time.time() * 1000})
-                (folder / "state.new").replace(folder / "state.json")
+            with writing:
+                if state["name"] != "loading":
+                    write(folder / "state.new", {"session": folder.name, "state": state["name"],
+                                                 "reason": state["reason"], "time": time.time() * 1000})
+                    (folder / "state.new").replace(folder / "state.json")
             time.sleep(0.1)
 
     write(folder / "state.json", {"session": folder.name, "state": state["name"], "reason": None,
@@ -84,9 +86,10 @@ def main(role):
                 result.update(status="failed", message="Wrong password")
             else:
                 joined, number = number, number + 1
-                state["name"] = "loading"
-                write(folder / "state.json", {"session": folder.name, "state": "loading", "reason": None,
-                                              "time": time.time() * 1000})
+                with writing:
+                    state["name"] = "loading"
+                    write(folder / "state.json", {"session": folder.name, "state": "loading", "reason": None,
+                                                  "time": time.time() * 1000})
                 log(role, "game loading took 3 seconds")
                 continue
         elif kind == "plan":

@@ -95,6 +95,14 @@ class Instance:
         """{"label", "since"} or None."""
         return _read_json(self.folder / "lock.json")
 
+    @property
+    def kept(self):
+        """{"by", "since"} for a temporary instance of a test that was not deleted, or None."""
+        return _read_json(self.folder / "kept.json")
+
+    def keep(self, by):
+        _write_json(self.folder / "kept.json", {"by": by, "since": time.strftime("%Y-%m-%d %H:%M")})
+
     def check_lock(self, label):
         lock = self.lock
         if lock and lock["label"] != label:
@@ -206,6 +214,12 @@ def _secret(path):
     return path.read_text("utf-8").strip()
 
 
+def check_memory(value):
+    if not re.fullmatch("[1-9][0-9]*[mMgG]", value):
+        raise Problem("memory has to look like 4g or 3072m, or be empty for the game's own setting.")
+    return value
+
+
 def _set(settings, key, value):
     kind = settings["kind"]
     if key not in SETTINGS[kind]:
@@ -218,9 +232,7 @@ def _set(settings, key, value):
             raise Problem(f"{key} has to be on or off.")
         settings[key] = value == "on"
     elif key == "memory":
-        if value and not re.fullmatch("[1-9][0-9]*[mMgG]", value):
-            raise Problem("memory has to look like 4g or 3072m, or be empty for the game's own setting.")
-        settings[key] = value or None
+        settings[key] = check_memory(value) if value else None
     elif key == "port":
         if not re.fullmatch("[0-9]{1,5}", value) or not 1024 <= int(value) <= 65534:
             raise Problem("port has to be a number from 1024 to 65534.")

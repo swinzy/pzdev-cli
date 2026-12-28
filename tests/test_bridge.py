@@ -153,6 +153,25 @@ class BridgeTest(CommandTest):
         output = self.run_test_file(code=1, FAKE_BRIDGE_MODE="strict")
         self.assertRegex(output, r"passed   first .*\n  failed   second .*: 2 Java exceptions\n +Java exception in client1")
 
+    def test_keep_and_limits(self):
+        self.run_it("limits", "clients=1")
+        self.assertIn("the limit is 1", self.run_test_file(clients=2, code=2))
+        self.assertEqual([path for path in [self.home] if path.exists()], [])
+        self.run_it("limits", "servers=1")
+        steps = "--step 1 passed\n--step 2 passed\n--step 3 passed\n"
+        self.write(self.root / "t/Alpha/42/mod.info", "id=AlphaID\nname=A\n")
+        self.write(self.root / "t/a.lua", steps + TEST % (1, "client1"))
+        output = self.run_it("test", "t/a.lua", "t/a.lua", "--keep", "--as", "me", "--wait", "0", "--memory", "5g")
+        self.assertEqual(output.count("passed: 3 of 3"), 2)
+        self.assertEqual(self.run_it("list").count('kept for "me" since'), 4)
+        self.assertIn("clients: 0 running", self.run_it("limits"))
+        name = re.search(r"test-\w+-server", output)[0]
+        self.assertIn("memory = 5g", self.run_it("edit", name))
+        self.run_it("start", name)
+        self.assertIn(f"{name} since", self.run_it("limits"))
+        self.assertIn("No place became free", self.run_it("test", "t/a.lua", "--wait", "0", code=2))
+        self.run_it("stop", name)
+
     def test_crash_and_problems(self):
         self.assertIn("The game has ended", self.run_test_file(steps="--step 1 crash\n", code=1))
         self.assertIn("client3, which the test does not have", self.run_test_file(on="client3", code=2))

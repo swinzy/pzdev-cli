@@ -61,7 +61,7 @@ class CommandTest(unittest.TestCase):
     def run_it(self, *args, code=0, answer="", prefix=True, **more):
         env = {**os.environ, "HOME": str(self.root), "PZDEV_HOME": str(self.home), "PZDEV_ZOMBOID": str(self.game),
                "FAKE_BRIDGE": str(PROJECT / "tests/fake_bridge.py"), "FAKE_JAVA": str(PZSERVER / "tests/fake_java.py"),
-               "XDG_CONFIG_HOME": "", "PYTHONPATH": f"{PROJECT}:{PZSERVER}", "PYTHONDONTWRITEBYTECODE": "1", **more}
+               "XDG_CONFIG_HOME": "", "XDG_STATE_HOME": "", "PYTHONPATH": f"{PROJECT}:{PZSERVER}", "PYTHONDONTWRITEBYTECODE": "1", **more}
         for name in ("PZDEV_SOURCE", "PZDEV_CLIENT", "PZDEV_SERVER", "PZDEV_CLICK"):
             if name not in more:
                 env.pop(name, None)
