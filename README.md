@@ -19,6 +19,7 @@ install dist/pz-dev ~/.local/bin/
 | `PZDEV_HOME` | where the clients and servers are kept | `~/.local/share/pz-dev` |
 | `PZDEV_ZOMBOID` | data folder of the real client | `~/Zomboid` |
 | `PZDEV_CLIENT`, `PZDEV_SERVER` | folder of the game or the dedicated server for new instances | the one that Steam installed |
+| `PZDEV_PORT` | first port for new servers; the next ones go up in steps of 10 | 16261 |
 | `PZDEV_CLICK` | command that clicks into a client's window, see [Tests](#tests-in-the-game) | none, you click |
 
 ## Clients

@@ -101,7 +101,7 @@ class Instance:
         return _read_json(self.folder / "kept.json")
 
     def keep(self, by):
-        _write_json(self.folder / "kept.json", {"by": by, "since": time.strftime("%Y-%m-%d %H:%M")})
+        _write_json(self.folder / "kept.json", {"by": by, "since": time.time()})
 
     def check_lock(self, label):
         lock = self.lock
@@ -214,6 +214,12 @@ def _secret(path):
     return path.read_text("utf-8").strip()
 
 
+def check_port(value, name):
+    if not re.fullmatch("[0-9]{1,5}", value) or not 1024 <= int(value) <= 65534:
+        raise Problem(f"{name} has to be a number from 1024 to 65534.")
+    return int(value)
+
+
 def check_memory(value):
     if not re.fullmatch("[1-9][0-9]*[mMgG]", value):
         raise Problem("memory has to look like 4g or 3072m, or be empty for the game's own setting.")
@@ -234,9 +240,7 @@ def _set(settings, key, value):
     elif key == "memory":
         settings[key] = check_memory(value) if value else None
     elif key == "port":
-        if not re.fullmatch("[0-9]{1,5}", value) or not 1024 <= int(value) <= 65534:
-            raise Problem("port has to be a number from 1024 to 65534.")
-        settings[key] = int(value)
+        settings[key] = check_port(value, key)
     else:
         try:
             parts = shlex.split(value)
@@ -256,7 +260,7 @@ def names():
 
 def free_port():
     used = [Instance(name).settings.get("port") for name in names()]
-    port = FIRST_PORT
+    port = check_port(os.environ.get("PZDEV_PORT") or str(FIRST_PORT), "PZDEV_PORT")
     while any(other is not None and abs(other - port) < 2 for other in used) or not _is_free(port):
         port += PORT_STEP
     return port

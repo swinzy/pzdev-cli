@@ -45,6 +45,14 @@ class LimitsTest(CommandTest):
         for wrong in ("clients=0", "clients=x", "others=1", "clients"):
             self.run_it("limits", wrong, code=1)
 
+    def test_times_from_other_time_zones(self):
+        self.run_it("start", "a", TZ="UTC")
+        now = time.time()
+        shown = [time.strftime("%Y-%m-%d %H:%M", time.gmtime(now + 5 * 3600 - ago)) for ago in (0, 60)]
+        self.assertRegex(self.run_it("limits", TZ="XYZ-5"), f"a since ({'|'.join(shown)})")
+        self.write(self.home / "b/kept.json", '{"by": null, "since": "2026-12-29 06:20"}')
+        self.assertIn("kept since 2026-12-29 06:20", self.run_it("list"))
+
     def test_queue(self):
         self.run_it("limits", "clients=1")
         self.run_it("start", "a")

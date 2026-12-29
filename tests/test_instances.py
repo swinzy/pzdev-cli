@@ -98,6 +98,12 @@ class InstancesTest(CommandTest):
         self.assertIn("port = 16261", self.run_it("create", "server", "b"))
         self.assertIn("port = 16271", self.run_it("create", "server", "c"))
 
+    def test_first_port(self):
+        program = f"program={self.make_server_program()}"
+        self.assertIn("port = 17261", self.run_it("create", "server", "a", program, PZDEV_PORT="17261"))
+        self.assertIn("port = 17271", self.run_it("create", "server", "b", program, PZDEV_PORT="17261"))
+        self.assertIn("PZDEV_PORT has to be", self.run_it("create", "server", "c", program, PZDEV_PORT="x", code=1))
+
     def test_ports_differ_when_made_at_the_same_time(self):
         program = self.make_server_program()
         with ThreadPoolExecutor() as pool:

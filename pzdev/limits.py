@@ -18,6 +18,7 @@ from pzserver import Problem
 
 KINDS = ("server", "client")
 POLL_SECONDS = 1
+TIME_FORMAT = "%Y-%m-%d %H:%M"
 
 
 def _folder(variable, default):
@@ -101,7 +102,7 @@ def overview():
     """(slots, queue): lists of {"kind" or "needs", "instance", "by", "since"}."""
     with _mutex() as folder:
         slots = [values for _, values in _held(folder / "slots")]
-        return sorted(slots, key=lambda slot: slot["since"]), [values for _, values in _held(folder / "queue")]
+        return sorted(slots, key=_started), [values for _, values in _held(folder / "queue")]
 
 
 def _fits(needs, used, limits):
@@ -139,7 +140,7 @@ def acquire(wanted, by=None, minutes=None, tell=print, is_first=False):
     server: otherwise the two could wait for each other, the server for its client and the queue for the server.
     """
     needs = {kind: list(wanted.values()).count(kind) for kind in KINDS}
-    since = time.strftime("%Y-%m-%d %H:%M")
+    since = time.time()
     deadline = None if minutes is None else time.monotonic() + minutes * 60
     ticket = path = shown = None
     try:
@@ -165,7 +166,7 @@ def acquire(wanted, by=None, minutes=None, tell=print, is_first=False):
                         files[name] = _create(folder / "slots" / f"{secrets.token_hex(8)}.json", values)
                     return Slots(files)
             text = "\n  ".join([f"waiting, number {earlier + 1} in the queue; running:",
-                                *(describe(slot) for slot in sorted(slots, key=lambda slot: slot["since"]))])
+                                *(describe(slot) for slot in sorted(slots, key=_started))])
             if text != shown:
                 shown = text
                 tell(text)
@@ -183,7 +184,14 @@ def describe(entry):
 
 
 def owner(entry):
-    return (f" for \"{entry['by']}\"" if entry["by"] else "") + f" since {entry['since']}"
+    since = time.strftime(TIME_FORMAT, time.localtime(_started(entry)))
+    return (f" for \"{entry['by']}\"" if entry["by"] else "") + f" since {since}"
+
+
+def _started(entry):
+    """Unix time, because containers may have another time zone. Version 0.1.0 wrote local time at first."""
+    since = entry["since"]
+    return time.mktime(time.strptime(since, TIME_FORMAT)) if isinstance(since, str) else since
 
 
 @contextmanager
