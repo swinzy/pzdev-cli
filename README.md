@@ -21,6 +21,8 @@ install dist/pz-dev ~/.local/bin/
 | `PZDEV_CLIENT`, `PZDEV_SERVER` | folder of the game or the dedicated server for new instances | the one that Steam installed |
 | `PZDEV_PORT` | first port for new servers; the next ones go up in steps of 10 | 16261 |
 | `PZDEV_CLICK` | command that clicks into a client's window, see [Tests](#tests-in-the-game) | none, you click |
+| `PZDEV_PICTURE` | command that saves a picture of a client's window to the file in its argument, for tests that did not pass | the game's own screenshot |
+| `PZDEV_RENDER_NODE` | graphics card for [tests without a screen](#without-a-screen), or `none` | the first one that works |
 
 ## Clients
 A client has its own saves, mods and settings. All clients share the game files, which `pz-dev` never changes. `main` is your real client; `pz-dev` starts it through Steam and never deletes it.
@@ -130,6 +132,12 @@ pz-dev test fire.lua --keep --as "my name"  # keep the instances; list shows for
 
 - `clients` and `mods` have to be plain values, because `pz-dev` reads them before the game runs. List the mods that yours requires too.
 - `run` and `check` are called once, `wait` again and again until it returns something true, for `timeout` seconds (default 30). A step needs at least one of them. An error in `wait` ends the step, so it has to cope with things that are not there yet.
+- Instead of functions, a step on a client can have `action = "stop"`, which quits in the normal way and saves, or `action = "start"`, which starts the client and waits until it is in the game (`timeout` is 300 there). A client whose first step is `action = "start"` does not start with the others:
+
+  ```lua
+  { on = "client2", name = "leaves", action = "stop" },
+  { on = "client2", name = "comes back", action = "start" },
+  ```
 - What `check` returns, or `run` without a `check`, is in `t.results` for later steps: numbers, text, booleans and tables of these. Each step loads the file again, so local variables at its top do not last. `t.data` is a table for the functions of one step.
 - Checks: `t.equal(actual, expected)`, `t.near(actual, expected, distance)`, `t.ok(value)` and `t.fail(text)`, each with an optional text at the end.
 - Exceptions in the game's Java code do not reach Lua. `pz-dev` finds them in the log and shows them with the step, which can still pass. With `exceptions = "fail"` in a step, it fails if there was one in any instance since the step before.
@@ -139,7 +147,19 @@ pz-dev test fire.lua --keep --as "my name"  # keep the instances; list shows for
 - The game wants a real click before a client begins. Click into its window when `pz-dev` says so, or set `PZDEV_CLICK` to a command that does it. It is called every 1.5 seconds until the client is in the game, with the client's name in `PZDEV_INSTANCE` and its process ID in `PZDEV_PID`. With several clients on one screen it has to bring the right window to the front first, because a click goes to the window that is there.
 - A client that is not in the game 5 minutes after its start ends the test.
 
-The same works by hand with your own instances:
+### Without a screen
+```bash
+pz-dev test fire.lua --container
+```
+
+This runs the test in a [podman](https://podman.io) container with a virtual desktop: no windows, and nothing to click. The first time it builds an image of about 1 GB from Fedora packages. The game is not in it: the container reads your own copy, and [your answer to the terms](#terms-of-service) counts there too. Kept instances are ordinary ones that you can start outside.
+
+- The container sees only the game, the server, the test files with their mods, and the folders of `pz-dev`. A link in a mod that leads somewhere else does not work.
+- `pz-dev` says what draws. Without a graphics card that works it is the processor. That needs many cores: with 16 the game ran at 17 to 19 ticks per second, with 4 at about 2, which is too slow for tests that depend on time.
+- Exit codes from 125 come from podman: the container could not be run.
+
+### By hand
+The same works with your own instances:
 
 ```bash
 pz-dev create server srv1 steam=off bridge=on
@@ -169,4 +189,4 @@ cd tests && python3 -m unittest test_mods test_instances test_eula test_bridge t
 ```
 
 ## Licence
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). The logo of the mod `pzdev-bridge`, which is also in the built `pz-dev`, is excepted: see its [LICENSE-ARTWORK.md](https://github.com/swinzy/pzdev-bridge/blob/devel/LICENSE-ARTWORK.md).

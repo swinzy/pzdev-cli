@@ -1,0 +1,63 @@
+#!/bin/bash
+# Starts the virtual desktop, then becomes the command in the arguments, so that signals reach it.
+# The desktop ends with the container.
+# PZDEV_RENDER_NODE: the graphics card, such as /dev/dri/renderD128, or "none": the processor draws. Without it the
+# first card that works, and the processor if there is none.
+here=$(dirname "$(realpath "$0")")
+export XDG_RUNTIME_DIR=/tmp/pzdev-desktop WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1
+mkdir -m 700 "$XDG_RUNTIME_DIR" || exit 125
+
+# wait_for PATTERN PID: until a file for the pattern is there; fails after 10 s or when the process has ended
+wait_for() {
+	for _ in $(seq 100); do
+		compgen -G "$1" >/dev/null && return
+		kill -0 "$2" 2>/dev/null || return 1
+		sleep 0.1
+	done
+	return 1
+}
+
+# start_sway NODE: with this graphics card, or with the processor for "none"
+start_sway() {
+	unset WLR_RENDER_DRM_DEVICE LIBGL_ALWAYS_SOFTWARE
+	if [ "$1" = none ]; then
+		export WLR_RENDERER=pixman LIBGL_ALWAYS_SOFTWARE=1
+	else
+		export WLR_RENDERER=gles2 WLR_RENDER_DRM_DEVICE=$1
+	fi
+	echo "--- $1" >>"$XDG_RUNTIME_DIR/sway.log"
+	sway --unsupported-gpu -c "$here/sway.conf" >>"$XDG_RUNTIME_DIR/sway.log" 2>&1 &
+	local pid=$!
+	wait_for "$XDG_RUNTIME_DIR/wayland-*[0-9]" $pid && wait_for "/tmp/.X11-unix/X*" $pid && return
+	kill $pid 2>/dev/null
+	wait $pid 2>/dev/null
+	rm -rf "$XDG_RUNTIME_DIR"/wayland-* "$XDG_RUNTIME_DIR"/sway-ipc.* /tmp/.X11-unix/X* /tmp/.X*-lock
+	return 1
+}
+
+fail() {
+	echo "The virtual desktop has not started. Its log:" >&2
+	cat "$XDG_RUNTIME_DIR"/*.log >&2
+	exit 125
+}
+
+if [ -n "$PZDEV_RENDER_NODE" ]; then
+	start_sway "$PZDEV_RENDER_NODE" || fail
+	used=$PZDEV_RENDER_NODE
+else
+	for used in $(compgen -G "/dev/dri/renderD*") none; do
+		start_sway "$used" && break
+		[ "$used" != none ] || fail
+	done
+fi
+[ "$used" = none ] && used="the processor, which is slow"
+echo "The virtual desktop draws with $used." >&2
+export WAYLAND_DISPLAY=$(basename "$(compgen -G "$XDG_RUNTIME_DIR/wayland-*[0-9]" | head -1)")
+export DISPLAY=:$(compgen -G "/tmp/.X11-unix/X*" | head -1 | sed 's/.*X//')
+export SWAYSOCK=$(compgen -G "$XDG_RUNTIME_DIR/sway-ipc.*.sock" | head -1)
+# Mouse and keyboard input goes through a socket file that only this user can open, never through the network.
+wayvnc --unix-socket "$XDG_RUNTIME_DIR/vnc.sock" >"$XDG_RUNTIME_DIR/wayvnc.log" 2>&1 &
+wait_for "$XDG_RUNTIME_DIR/vnc.sock" $! || fail
+
+export PZDEV_CLICK="$here/click" PZDEV_PICTURE="$here/picture"
+exec "$@"

@@ -12,7 +12,7 @@ from pathlib import Path
 import pzserver
 from pzserver import Problem, StartTimeout, redact
 
-from . import __version__, instances, limits, play
+from . import __version__, container, instances, limits, play
 from .console import confirm_delete, print_list, say, warn
 from .eula import do_eula
 from .fields import (FIELDS, IMAGES, TAGS, check_inside, check_value, content_changes, differences, find_mods, find_source,
@@ -228,6 +228,11 @@ def do_test(args):
 
     try:
         tests = [TestFile(path) for path in args.files]
+        if args.container:
+            options = [*(f"--{name}" for name in ("keep", "json") if getattr(args, name)), f"--memory={args.memory}",
+                       *([f"--as={args.label}"] if args.label else []),
+                       *([] if args.wait is None else [f"--wait={args.wait}"])]
+            container.run(tests, options, lambda text: print(text, file=sys.stderr, flush=True))
     except Problem as problem:
         print(f"pz-dev: {problem}", file=sys.stderr)
         sys.exit(2)
@@ -679,6 +684,8 @@ def parser():
     test.add_argument("--wait", type=minutes, metavar="MINUTES", help=WAIT_HELP)
     test.add_argument("--memory", type=instances.check_memory, default="4g", metavar="SIZE",
                       help="memory for the server, such as 8g (default: 4g)")
+    test.add_argument("--container", action="store_true",
+                      help="run in a podman container with its own desktop: no window, no clicks")
     test.add_argument("--json", action="store_true", help="print the results as JSON")
     log = add(groups, "log", do_log, "show the log of an instance", "one")
     log.add_argument("-n", "--lines", type=positive, default=50, help="how many lines (default: 50)")

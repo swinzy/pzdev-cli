@@ -22,6 +22,13 @@ QUIT_STATES = ("terms", "menu", "connecting", "creating", "in_game", "failed")
 LOADED = "game loading took"
 
 
+def run_for_client(command, client, *args):
+    """Runs a command of the user that does something with the client's window."""
+    subprocess.run([*shlex.split(command), *args], timeout=10, check=True,
+                   env={**os.environ, "PZDEV_INSTANCE": client.name, "PZDEV_PID": str(client.control.pid())},
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
 def prepare_server(instance):
     """Before the start of a server, with or without the bridge."""
     if not instance.settings["bridge"]:
@@ -62,8 +69,8 @@ def check_join(client, server):
 class Join:
     """Lets a client start and join a server. Several can go on at the same time: call poll() for each."""
 
-    def __init__(self, client, server):
-        self.client, self.server = client, server
+    def __init__(self, client, server, seconds=JOIN_SECONDS):
+        self.client, self.server, self.seconds = client, server, seconds
         self.address = f"{ADDRESS}:{server.settings['port']}"
         self.has_bridge = server.bridge.is_ready_for("ready")
         self._number = self._clicked = None
@@ -112,14 +119,14 @@ class Join:
             raise Problem(f"{self.client.name}: {off_problem(reason or off_reason(log))}")
         if not is_running:
             raise Problem(f"{self.client.name} has ended before it was in the game.")
-        if time.monotonic() - self._started > JOIN_SECONDS:
-            raise Problem(f"{self.client.name} was not in the game after {JOIN_SECONDS} seconds"
+        if time.monotonic() - self._started > self.seconds:
+            raise Problem(f"{self.client.name} was not in the game after {self.seconds:g} seconds"
                           f" (last state: {name or 'none'}).")
         if name == "terms":
             self._tell("shows the game's terms of service. Answer them there, or see: pz-dev eula")
         elif name == "menu" and self._number is None:
             self._number = bridge.send("join", username=self.client.name, password=self.client.account_password(),
-                                       timeout=JOIN_SECONDS)
+                                       timeout=self.seconds)
         elif name == "loading" and LOADED in log:
             self._click()
         return False
@@ -134,9 +141,7 @@ class Join:
             return
         self._clicked = time.monotonic()
         try:
-            subprocess.run(shlex.split(command), env={**os.environ, "PZDEV_INSTANCE": self.client.name,
-                                                    "PZDEV_PID": str(self.client.control.pid())}, timeout=10,
-                           check=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            run_for_client(command, self.client)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             if "click" not in self._told:
                 self._told.add("click")
@@ -151,14 +156,21 @@ def wait_joined(joins):
             time.sleep(POLL_SECONDS)
 
 
+def quit_client(client, seconds=STOP_SECONDS):
+    """A client with the bridge quits by itself, which saves."""
+    client.bridge.call("quit", seconds=0)
+    deadline = time.monotonic() + seconds
+    while client.control.is_running():
+        if time.monotonic() > deadline:
+            raise Problem(f"{client.name} has not quit after {seconds:g} seconds.")
+        time.sleep(POLL_SECONDS)
+
+
 def stop(instance, force=False):
-    """Returns what ended a server, see Process.stop. A client with the bridge quits by itself, which saves."""
+    """Returns what ended a server, see Process.stop."""
     if instance.bridge and not instance.server and instance.bridge.is_ready_for(*QUIT_STATES):
         try:
-            instance.bridge.call("quit", seconds=0)
-            deadline = time.monotonic() + STOP_SECONDS
-            while instance.control.is_running() and time.monotonic() < deadline:
-                time.sleep(POLL_SECONDS)
+            quit_client(instance)
         except Problem:
             pass  # then it is ended from outside
     ended = instance.control.stop(force=force)

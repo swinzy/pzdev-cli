@@ -1,0 +1,7 @@
+#!/bin/bash
+# picture FILE: brings the window of the client with the process ID PZDEV_PID to the front and saves a PNG of it.
+exec 9>"$XDG_RUNTIME_DIR/window.lock"; flock 9
+swaymsg "[pid=$PZDEV_PID] focus, fullscreen enable" >/dev/null || { echo "no window of process $PZDEV_PID" >&2; exit 1; }
+# Without a graphics card a frame can take half a second.
+sleep 1.5
+grim "$1"

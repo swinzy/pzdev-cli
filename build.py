@@ -23,6 +23,10 @@ with tempfile.TemporaryDirectory() as temp:
         shutil.copytree(package, Path(temp) / package.name, ignore=shutil.ignore_patterns("__pycache__"))
     shutil.copy(HERE / "pzdev" / "__main__.py", temp)
     shutil.copytree(BRIDGE, Path(temp) / "pzdev" / "bridge_mod")
+    # Not inside the mod, because that is copied into instances.
+    (Path(temp) / "pzdev" / "bridge_licenses").mkdir()
+    for name in ("LICENSE", "LICENSE-ARTWORK.md"):
+        shutil.copy(BRIDGE.parent.parent / name, Path(temp) / "pzdev" / "bridge_licenses")
     shutil.copy(PZSERVER.parent / "LICENSE", Path(temp) / "pzserver" / "LICENSE")
     TARGET.parent.mkdir(exist_ok=True)
     zipapp.create_archive(temp, TARGET, interpreter="/usr/bin/env python3", compressed=True)

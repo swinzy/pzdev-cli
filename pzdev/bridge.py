@@ -39,7 +39,7 @@ def mod_folder():
     if packed.is_dir():
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / MOD_ID
-            _unpack(packed, target)
+            unpack(packed, target)
             yield target
         return
     project = Path(__file__).resolve().parent.parent
@@ -50,11 +50,11 @@ def mod_folder():
     raise Problem("This copy of pz-dev was built without the mod pzdev-bridge.")
 
 
-def _unpack(source, target):
+def unpack(source, target):
     target.mkdir()
     for entry in source.iterdir():
         if entry.is_dir():
-            _unpack(entry, target / entry.name)
+            unpack(entry, target / entry.name)
         else:
             (target / entry.name).write_bytes(entry.read_bytes())
 

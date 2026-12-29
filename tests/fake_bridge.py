@@ -93,8 +93,10 @@ def main(role):
                 log(role, "game loading took 3 seconds")
                 continue
         elif kind == "plan":
-            steps = [{"on": on, "name": name, "timeout": 5, **({"exceptions": "fail"} if mode == "strict" else {})}
-                     for on, name in re.findall(r'on = "(\w+)", name = "([^"]+)"', source)]
+            steps = [{"on": on, "name": name, "timeout": 5, **({"exceptions": "fail"} if mode == "strict" else {}),
+                      **({"action": action} if action else {})}
+                     for on, name, action in re.findall(r'on = "(\w+)", name = "([^"]+)"(?:, action = "(\w+)")?',
+                                                        source)]
             result["value"] = {"clients": int((re.search(r"^  clients = (\d+)", source, re.MULTILINE) or [0, 1])[1]),
                                "mods": re.findall(r'"(\./\w+)"', source) or {}, "steps": steps}
         elif kind == "step":

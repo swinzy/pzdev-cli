@@ -1,6 +1,8 @@
 """Runs test files: a temporary server and clients for each, the steps in order, and what came out."""
+import os
 import re
 import secrets
+import subprocess
 import time
 from collections import Counter
 from pathlib import Path
@@ -9,6 +11,7 @@ from pzserver import Problem
 
 from . import instances, limits, play
 from .bridge import DEFAULT_TIMEOUT
+from .console import warn
 from .fields import find_mods, find_source
 from .install import install_test
 from .luatext import ascii_source, read_entries
@@ -18,6 +21,7 @@ PICTURE_SECONDS = 5
 # "Exception thrown", the exception, "Stack trace:" and the first line of it.
 ENTRY_LINES = 4
 PASSED, FAILED, ERROR = "passed", "failed", "error"
+ACTION_START, ACTION_STOP = "start", "stop"
 # The game logs these itself for every mod without the two folders.
 HARMLESS = re.compile(r"NoSuchFileException: .*/media/(AnimSets|actiongroups) ")
 # The exception, and the first line of its stack trace if there is one.
@@ -32,7 +36,6 @@ class LogWatch:
 
     def __init__(self, path):
         self.path, self.position = path, 0
-        self.new()
 
     def new(self):
         try:
@@ -87,8 +90,7 @@ def run_file(test, tell, is_kept=False, by=None, minutes=None, memory=None):
     try:
         slots = limits.acquire({name: "server" if key == "server" else "client" for key, name in names.items()},
                                by, minutes, lambda text: tell("  " + text.replace("\n", "\n  ")))
-        _set_up(test, names, found, slots, memory, tell)
-        steps = _plan(test, found["server"])
+        steps = _set_up(test, names, found, slots, memory, tell)
         _run_steps(test, steps, found, report, tell)
     except Problem as problem:
         report["message"] = str(problem)
@@ -109,6 +111,7 @@ def run_file(test, tell, is_kept=False, by=None, minutes=None, memory=None):
 
 
 def _set_up(test, names, found, slots, memory, tell):
+    """Returns the steps. A client whose first step starts it is not running yet."""
     started = time.monotonic()
     for key, name in names.items():
         own = [("bridge", "on"), ("memory", memory or "")] if key == "server" else []
@@ -125,20 +128,27 @@ def _set_up(test, names, found, slots, memory, tell):
         if missing:
             raise Problem("; ".join(f"{name} requires {needed}, which is not in mods" for name, needed in missing))
     play.prepare_server(server)
-    tell(f"  starting a server{f' and {test.clients} client(s)' if test.clients else ''} ...")
+    tell("  starting a server ...")
     server.control.start(admin_password=server.admin_password())
     play.wait_ready(server)
+    # Before the clients, which take much longer to start.
+    steps, running = _plan(test, server)
+    if running:
+        tell(f"  starting {len(running)} client(s) ...")
     joins = []
     for name, client in found.items():
         if name != "server":
             install_test(client, test.sources, is_quiet=True)
+        if name in running:
             joins.append(play.Join(client, server))
             joins[-1].start()
     play.wait_joined(joins)
     tell(f"  ready after {time.monotonic() - started:.0f} s")
+    return steps
 
 
 def _plan(test, server):
+    """(steps, names of the clients that run from the beginning)"""
     result = server.bridge.call("plan", file=test.path.name, source=test.text)
     if result["status"] != PASSED:
         raise Problem(f"not a valid test: {result['message']}")
@@ -149,14 +159,41 @@ def _plan(test, server):
     steps = list(plan["steps"] or [])
     if not steps:
         raise Problem("the test has no steps.")
-    return steps
+    clients = [f"client{number + 1}" for number in range(test.clients)]
+    first = {}
+    for step in steps:
+        if step["on"] not in ("server", *clients):
+            raise Problem(f"the step \"{step['name']}\" is on {step['on']}, which the test does not have.")
+        first.setdefault(step["on"], step.get("action"))
+    at_start = [name for name in clients if first.get(name) != ACTION_START]
+    running = {"server", *at_start}
+    for step in steps:
+        name, action = step["on"], step.get("action")
+        if (name in running) == (action == ACTION_START):
+            raise Problem(f"the step \"{step['name']}\" cannot work, because {name} is "
+                          f"{'already' if name in running else 'not'} running then.")
+        if action == ACTION_START:
+            running.add(name)
+        elif action == ACTION_STOP:
+            running.remove(name)
+    return steps, at_start
+
+
+def _act(step, client, server):
+    """Starts or stops a client in the middle of a test."""
+    if step["action"] == ACTION_STOP:
+        play.quit_client(client, step.get("timeout") or play.STOP_SECONDS)
+        client.bridge.close()
+        return
+    join = play.Join(client, server, step.get("timeout") or play.JOIN_SECONDS)
+    join.start()
+    play.wait_joined([join])
 
 
 def _run_steps(test, steps, found, report, tell):
-    for step in steps:
-        if step["on"] not in found:
-            raise Problem(f"the step \"{step['name']}\" is on {step['on']}, which the test does not have.")
     logs = {name: LogWatch(instance.control.log_path) for name, instance in found.items()}
+    for log in logs.values():
+        log.new()  # what came before the first step
     results, report["status"] = {}, PASSED
     for number, step in enumerate(steps, 1):
         entry = {"name": step["name"], "on": step["on"], "status": "skipped", "message": None, "trace": None,
@@ -167,10 +204,17 @@ def _run_steps(test, steps, found, report, tell):
             continue
         timeout = step.get("timeout") or DEFAULT_TIMEOUT
         started = time.monotonic()
+        instance = found[step["on"]]
         try:
-            result = found[step["on"]].bridge.call("step", file=test.path.name, source=test.text, step=number,
-                                                   results=results, timeout=timeout, seconds=timeout)
-            entry.update({key: result.get(key) for key in ("status", "message", "trace", "value")})
+            if step.get("action"):
+                if step["action"] == ACTION_START:
+                    logs[step["on"]] = LogWatch(instance.control.log_path)  # the game begins a new file
+                _act(step, instance, found["server"])
+                entry["status"] = PASSED
+            else:
+                result = instance.bridge.call("step", file=test.path.name, source=test.text, step=number,
+                                              results=results, timeout=timeout, seconds=timeout)
+                entry.update({key: result.get(key) for key in ("status", "message", "trace", "value")})
         except Problem as problem:
             entry.update(status=ERROR, message=str(problem))
         entry["seconds"] = round(time.monotonic() - started, 1)
@@ -196,8 +240,19 @@ def _tell_step(entry, tell):
 
 
 def _take_pictures(found):
+    command = os.environ.get("PZDEV_PICTURE")
     for name, client in found.items():
-        if name == "server" or not client.bridge.is_ready_for(*play.QUIT_STATES):
+        if name == "server":
+            continue
+        if command and client.control.is_running():
+            path = client.data / "Screenshots/failure.png"
+            path.parent.mkdir(exist_ok=True)
+            try:
+                play.run_for_client(command, client, str(path))
+                continue
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                warn(f"PZDEV_PICTURE does not work: {error}")
+        if not client.bridge.is_ready_for(*play.QUIT_STATES):
             continue
         try:
             if client.bridge.call("screenshot", seconds=0, name="failure")["status"] != PASSED:

@@ -1,5 +1,6 @@
 """Joining, running Lua and test files, with stand-ins for the game and for the mod."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,6 +22,25 @@ return {
     { on = "server", name = "third", run = function(t) end },
   },
 }
+"""
+
+
+# Runs the command without a container. The image exists once it was built.
+PODMAN = """#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+with open(os.environ["PODMAN_LOG"], "a") as log:
+    print(*args, sep="\\n", file=log)
+built = os.environ["PODMAN_LOG"] + ".built"
+if args[0] == "image":
+    sys.exit(not os.path.exists(built))
+if args[0] == "build":
+    assert os.path.exists(args[-1] + "/Containerfile")
+    open(built, "w").close()
+    sys.exit()
+env = dict(arg[6:].split("=", 1) for arg in args if arg.startswith("--env="))
+command = args[next(n for n, arg in enumerate(args) if arg.startswith("localhost/pz-dev:")) + 1:]
+os.execvpe(command[0], command, {**os.environ, **env})
 """
 
 
@@ -171,6 +191,50 @@ class BridgeTest(CommandTest):
         self.assertIn(f"{name} since", self.run_it("limits"))
         self.assertIn("No place became free", self.run_it("test", "t/a.lua", "--wait", "0", code=2))
         self.run_it("stop", name)
+
+    START, STOP, STEP = ', action = "start"', ', action = "stop"', ", run = f"
+
+    def run_steps(self, *steps, code=0):
+        lines = "".join(f'    {{ on = "{on}", name = "{name}"{rest} }},\n' for on, name, rest in steps)
+        self.write(self.root / "t/a.lua", "--step 2 passed\n--step 5 exception\nreturn {\n  clients = 2,\n"
+                                          f"  steps = {{\n{lines}  }},\n}}\n")
+        return self.run_it("test", "t/a.lua", code=code)
+
+    def test_clients_start_and_stop(self):
+        output = self.run_steps(("client2", "comes", self.START), ("client2", "is there", self.STEP),
+                                ("client2", "leaves", self.STOP), ("client2", "is back", self.START),
+                                ("client2", "still there", self.STEP), ("client1", "leaves too", self.STOP))
+        self.assertIn("starting 1 client(s)", output)
+        self.assertRegex(output, r"passed   leaves too \(client1, .* s\)\npassed: 6 of 6")
+        self.assertIn("Java exception in client2 (2 times)", output)
+
+    def test_steps_that_cannot_work(self):
+        self.assertIn('"late" cannot work, because client1 is not running then',
+                      self.run_steps(("client1", "leaves", self.STOP), ("client1", "late", self.STEP), code=2))
+        self.assertIn('"again" cannot work, because client1 is already running then',
+                      self.run_steps(("client1", "x", self.STEP), ("client1", "again", self.START), code=2))
+
+    def test_container(self):
+        self.write(self.root / "bin/podman", PODMAN)
+        (self.root / "bin/podman").chmod(0o755)
+        steps = "--step 1 passed\n--step 2 failed oh\n--step 3 passed\n"
+        self.write(self.root / "a, b/Alpha/42/mod.info", "id=AlphaID\nname=A\n")
+        self.write(self.root / "a, b/t.lua", steps + TEST % (1, "client1"))
+        args = ("test", "a, b/t.lua", "--container", "--as", "my name", "--wait", "1")
+        more = {"PATH": f"{self.root}/bin:{os.environ['PATH']}", "PZDEV_RENDER_NODE": "none", "PODMAN_LOG": f"{self.root}/log",
+                "PZDEV_PICTURE": "touch"}
+        output = self.run_it(*args, code=1, **more)
+        self.assertIn("building the image", output)
+        self.assertIn("failed   second (client1", output)
+        self.assertEqual(self.run_it("list").count('kept for "my name"'), 2)
+        log = (self.root / "log").read_text()
+        self.assertIn(f'--mount="type=bind","src={self.root}/a, b/Alpha","dst={self.root}/a, b/Alpha","ro=true"', log)
+        self.assertIn(f'--mount="type=bind","src={self.home}","dst={self.home}"\n', log)
+        self.assertNotIn("--device", log)
+        self.assertTrue(list(self.home.glob("*-client1/data/Screenshots/failure.png")))
+        self.assertNotIn("building", self.run_it(*args, code=1, **more))
+        self.assertIn("there is no /nowhere", self.run_it(*args, code=2, **{**more, "PZDEV_RENDER_NODE": "/nowhere"}))
+        self.assertIn("needs podman", self.run_it(*args, code=2, PATH=str(self.root)))
 
     def test_crash_and_problems(self):
         self.assertIn("The game has ended", self.run_test_file(steps="--step 1 crash\n", code=1))

@@ -1,0 +1,10 @@
+# A virtual desktop for Project Zomboid clients. It contains nothing of the game.
+FROM registry.fedoraproject.org/fedora:45
+RUN dnf install -y --setopt=install_weak_deps=False sway xorg-x11-server-Xwayland wayvnc grim python3 procps-ng util-linux \
+    mesa-dri-drivers mesa-libGL mesa-libEGL libSM libICE libXrandr libXcursor libXi libXinerama libXxf86vm \
+    alsa-lib openal-soft dejavu-sans-fonts && dnf clean all
+# A container without the privilege in this file capability cannot start sway.
+RUN setcap -r /usr/bin/sway
+COPY sway.conf desktop click picture rfb.py /usr/local/lib/pzdev-desktop/
+RUN chmod 755 /usr/local/lib/pzdev-desktop/*
+ENTRYPOINT ["/usr/local/lib/pzdev-desktop/desktop"]
