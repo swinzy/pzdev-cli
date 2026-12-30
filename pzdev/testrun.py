@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pzserver import Problem
 
-from . import instances, limits, play
+from . import instances, keys, limits, play
 from .bridge import DEFAULT_TIMEOUT
 from .console import warn
 from .fields import find_mods, find_source
@@ -21,7 +21,9 @@ PICTURE_SECONDS = 5
 # "Exception thrown", the exception, "Stack trace:" and the first line of it.
 ENTRY_LINES = 4
 PASSED, FAILED, ERROR = "passed", "failed", "error"
-ACTION_START, ACTION_STOP = "start", "stop"
+ACTION_START, ACTION_STOP, ACTION_KEYS = "start", "stop", "keys"
+# On top of the time that the keys themselves take.
+KEYS_EXTRA_SECONDS = 10
 # The game logs these itself for every mod without the two folders.
 HARMLESS = re.compile(r"NoSuchFileException: .*/media/(AnimSets|actiongroups) ")
 # The exception, and the first line of its stack trace if there is one.
@@ -172,6 +174,14 @@ def _plan(test, server):
         if (name in running) == (action == ACTION_START):
             raise Problem(f"the step \"{step['name']}\" cannot work, because {name} is "
                           f"{'already' if name in running else 'not'} running then.")
+        if action == ACTION_KEYS:
+            try:
+                keys.parse(step["keys"])
+            except Problem as problem:
+                raise Problem(f"the step \"{step['name']}\": {problem}") from None
+            if not os.environ.get("PZDEV_KEYS"):
+                raise Problem(f"the step \"{step['name']}\" presses keys, which works only with --container "
+                              "or your own command in PZDEV_KEYS.")
         if action == ACTION_START:
             running.add(name)
         elif action == ACTION_STOP:
@@ -180,7 +190,17 @@ def _plan(test, server):
 
 
 def _act(step, client, server):
-    """Starts or stops a client in the middle of a test."""
+    """Starts or stops a client in the middle of a test, or presses keys in it."""
+    if step["action"] == ACTION_KEYS:
+        actions, seconds = keys.parse(step["keys"])
+        if not client.control.is_running():
+            raise Problem("The game has ended.")
+        try:
+            play.run_for_client(os.environ["PZDEV_KEYS"], client, *actions, seconds=seconds + KEYS_EXTRA_SECONDS)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            output = (getattr(error, "stderr", None) or b"").decode(errors="replace").strip()
+            raise Problem(f"PZDEV_KEYS does not work: {output or error}") from None
+        return
     if step["action"] == ACTION_STOP:
         play.quit_client(client, step.get("timeout") or play.STOP_SECONDS)
         client.bridge.close()

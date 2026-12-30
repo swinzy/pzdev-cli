@@ -1,0 +1,7 @@
+#!/bin/bash
+# keys ACTION...: brings the window of the client with the process ID PZDEV_PID to the front and presses keys, see rfb.py.
+exec 9>"$XDG_RUNTIME_DIR/window.lock"; flock 9
+swaymsg "[pid=$PZDEV_PID] focus, fullscreen enable" >/dev/null || { echo "no window of process $PZDEV_PID" >&2; exit 1; }
+sleep 0.3
+# A key right after connecting can get lost.
+python3 "$(dirname "$(realpath "$0")")/rfb.py" wait:0.3 "$@"

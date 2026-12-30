@@ -3,8 +3,9 @@
 rfb.py ACTION...   move:X,Y  click:X,Y  rclick:X,Y  text:STRING  key:NAME  down:NAME  up:NAME  wait:SECONDS
 """
 import os, socket, struct, sys, time
-KEYS = {"Return": 0xff0d, "Escape": 0xff1b, "Tab": 0xff09, "BackSpace": 0xff08, "Shift": 0xffe1,
-        "F11": 0xffc8, "Up": 0xff52, "Down": 0xff54, "Left": 0xff51, "Right": 0xff53, "space": 0x20}
+KEYS = {"Shift": 0xffe1, "Ctrl": 0xffe3, "Alt": 0xffe9, "Tab": 0xff09, "Return": 0xff0d, "Escape": 0xff1b, "Space": 0x20,
+        "BackSpace": 0xff08, "Delete": 0xffff, "Up": 0xff52, "Down": 0xff54, "Left": 0xff51, "Right": 0xff53,
+        **{f"F{n}": 0xffbd + n for n in range(1, 13)}}
 s = socket.socket(socket.AF_UNIX)
 s.connect(os.environ["XDG_RUNTIME_DIR"] + "/vnc.sock")
 def read(n):
@@ -32,7 +33,7 @@ for action in sys.argv[1:]:
         if kind != "move": pointer(x, y, 1 if kind == "click" else 4); pointer(x, y)
     elif kind == "text":
         for c in value: key(ord(c), 1); key(ord(c), 0)
-    elif kind == "key": key(sym(value), 1); key(sym(value), 0)
+    elif kind == "key": key(sym(value), 1); time.sleep(.06); key(sym(value), 0)  # the game looks once per frame
     elif kind in ("down", "up"): key(sym(value), kind == "down")
     elif kind == "wait": time.sleep(float(value))
     else: sys.exit(f"unknown action {action}")

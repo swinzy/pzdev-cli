@@ -94,9 +94,9 @@ def main(role):
                 continue
         elif kind == "plan":
             steps = [{"on": on, "name": name, "timeout": 5, **({"exceptions": "fail"} if mode == "strict" else {}),
-                      **({"action": action} if action else {})}
-                     for on, name, action in re.findall(r'on = "(\w+)", name = "([^"]+)"(?:, action = "(\w+)")?',
-                                                        source)]
+                      **({"action": action} if action else {}), **({"keys": keys} if keys else {})}
+                     for on, name, action, keys in re.findall(
+                         r'on = "(\w+)", name = "([^"]+)"(?:, action = "(\w+)")?(?:, keys = "([^"]+)")?', source)]
             result["value"] = {"clients": int((re.search(r"^  clients = (\d+)", source, re.MULTILINE) or [0, 1])[1]),
                                "mods": re.findall(r'"(\./\w+)"', source) or {}, "steps": steps}
         elif kind == "step":

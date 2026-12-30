@@ -22,9 +22,9 @@ QUIT_STATES = ("terms", "menu", "connecting", "creating", "in_game", "failed")
 LOADED = "game loading took"
 
 
-def run_for_client(command, client, *args):
+def run_for_client(command, client, *args, seconds=10):
     """Runs a command of the user that does something with the client's window."""
-    subprocess.run([*shlex.split(command), *args], timeout=10, check=True,
+    subprocess.run([*shlex.split(command), *args], timeout=seconds, check=True,
                    env={**os.environ, "PZDEV_INSTANCE": client.name, "PZDEV_PID": str(client.control.pid())},
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 

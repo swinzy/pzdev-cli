@@ -21,6 +21,7 @@ install dist/pz-dev ~/.local/bin/
 | `PZDEV_CLIENT`, `PZDEV_SERVER` | folder of the game or the dedicated server for new instances | the one that Steam installed |
 | `PZDEV_PORT` | first port for new servers; the next ones go up in steps of 10 | 16261 |
 | `PZDEV_CLICK` | command that clicks into a client's window, see [Tests](#tests-in-the-game) | none, you click |
+| `PZDEV_KEYS` | command that presses the keys in its arguments in a client's window, see [Tests](#tests-in-the-game) | none; set with `--container` |
 | `PZDEV_PICTURE` | command that saves a picture of a client's window to the file in its argument, for tests that did not pass | the game's own screenshot |
 | `PZDEV_RENDER_NODE` | graphics card for [tests without a screen](#without-a-screen), or `none` | the first one that works |
 
@@ -138,6 +139,13 @@ pz-dev test fire.lua --keep --as "my name"  # keep the instances; list shows for
   { on = "client2", name = "leaves", action = "stop" },
   { on = "client2", name = "comes back", action = "start" },
   ```
+- `action = "keys"` presses keys in a client. This works only [without a screen](#without-a-screen), because on an ordinary desktop they could reach another window:
+
+  ```lua
+  { on = "client1", name = "shift and e", action = "keys", keys = "down:Shift wait:0.1 down:e wait:0.15 up:e up:Shift" },
+  ```
+
+  `key:e` is a short press; where timing matters, use `down:`, `wait:` (seconds) and `up:`. Every key has to go up in the same step. Keys are those of a US keyboard: single characters without Shift, `Shift`, `Ctrl`, `Alt`, `Tab`, `Return`, `Escape`, `Space`, `BackSpace`, `Delete`, `Up`, `Down`, `Left`, `Right` and `F1` to `F12`.
 - What `check` returns, or `run` without a `check`, is in `t.results` for later steps: numbers, text, booleans and tables of these. Each step loads the file again, so local variables at its top do not last. `t.data` is a table for the functions of one step.
 - Checks: `t.equal(actual, expected)`, `t.near(actual, expected, distance)`, `t.ok(value)` and `t.fail(text)`, each with an optional text at the end.
 - Exceptions in the game's Java code do not reach Lua. `pz-dev` finds them in the log and shows them with the step, which can still pass. With `exceptions = "fail"` in a step, it fails if there was one in any instance since the step before.

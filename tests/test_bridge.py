@@ -10,6 +10,7 @@ import unittest
 from helpers import PROJECT, PZSERVER, CommandTest
 
 sys.path[:0] = [str(PROJECT), str(PZSERVER)]
+from pzdev import keys  # noqa: E402
 from pzdev.luatext import ascii_source, literal, quote, read_entries  # noqa: E402
 from pzserver import Problem  # noqa: E402
 
@@ -70,6 +71,24 @@ class LuaTextTest(unittest.TestCase):
                       "return { mods = { 'a' 'b' } }", "return { mods = 'a' }", "return { clients = 1"):
             with self.assertRaises(Problem, msg=wrong):
                 read(wrong)
+
+
+class KeysTest(unittest.TestCase):
+    def test_parse(self):
+        actions, seconds = keys.parse("down:Shift wait:0.5 key:; up:Shift")
+        self.assertEqual(actions, ["down:Shift", "wait:0.5", "key:;", "up:Shift"])
+        self.assertAlmostEqual(seconds, 1.1)
+        for wrong, message in (("down:e", "not released"), ("up:e", "not down"), ("down:e down:e up:e", "already down"),
+                               ("down:e key:e up:e", "already down"), ("key:E", "no such key"), ("key:", "no such key"),
+                               ("key:ab", "no such key"), ("wait:61", "0 to 60"), ("wait:-1", "0 to 60"),
+                               ("wait:nan", "0 to 60"), ("click:1,1", "only down"), (" ", "no keys")):
+            with self.subTest(wrong), self.assertRaisesRegex(Problem, message):
+                keys.parse(wrong)
+
+    def test_the_image_knows_the_same_keys(self):
+        text = (PROJECT / "pzdev/desktop_image/rfb.py").read_text()
+        table = eval(text[text.index("KEYS = {") + 7:text.index("s = socket")])
+        self.assertEqual(set(table), set(keys.NAMES))
 
 
 class BridgeTest(CommandTest):
@@ -194,11 +213,23 @@ class BridgeTest(CommandTest):
 
     START, STOP, STEP = ', action = "start"', ', action = "stop"', ", run = f"
 
-    def run_steps(self, *steps, code=0):
+    def run_steps(self, *steps, code=0, **more):
         lines = "".join(f'    {{ on = "{on}", name = "{name}"{rest} }},\n' for on, name, rest in steps)
         self.write(self.root / "t/a.lua", "--step 2 passed\n--step 5 exception\nreturn {\n  clients = 2,\n"
                                           f"  steps = {{\n{lines}  }},\n}}\n")
-        return self.run_it("test", "t/a.lua", code=code)
+        return self.run_it("test", "t/a.lua", code=code, **more)
+
+    def test_keys(self):
+        command = self.root / "press"
+        self.write(command, f'#!/bin/bash\necho "$PZDEV_INSTANCE $PZDEV_PID $*" >> "{self.root}/pressed"\n'
+                            '[[ $* != *Escape* ]] || { echo "no window" >&2; exit 1; }\n')
+        command.chmod(0o755)
+        good, bad = ', action = "keys", keys = "down:Shift  key:e up:Shift"', ', action = "keys", keys = "key:Escape"'
+        self.assertIn("only with --container", self.run_steps(("client1", "a", good), code=2))
+        output = self.run_steps(("client2", "a", good), ("client1", "b", bad), code=1, PZDEV_KEYS=str(command))
+        self.assertIn("passed   a (client2", output)
+        self.assertRegex(output, r"error    b \(client1, .* s\): PZDEV_KEYS does not work: no window")
+        self.assertRegex((self.root / "pressed").read_text(), r"^test-\w+-client2 \d+ down:Shift key:e up:Shift\n")
 
     def test_clients_start_and_stop(self):
         output = self.run_steps(("client2", "comes", self.START), ("client2", "is there", self.STEP),
