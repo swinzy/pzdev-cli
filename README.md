@@ -199,4 +199,4 @@ cd tests && python3 -m unittest test_mods test_instances test_eula test_bridge t
 ```
 
 ## Licence
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE), except for the logo: see [LICENSE-ARTWORK.md](LICENSE-ARTWORK.md).
