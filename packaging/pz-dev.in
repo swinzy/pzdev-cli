@@ -1,0 +1,7 @@
+#!/usr/bin/python3 -sP
+import sys
+
+sys.path[:0] = ["@DATADIR@/pz-dev", "@DATADIR@/pz-server"]
+from pzdev.__main__ import run  # noqa: E402
+
+run()
