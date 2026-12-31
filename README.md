@@ -199,4 +199,4 @@ cd tests && python3 -m unittest test_mods test_instances test_eula test_bridge t
 ```
 
 ## Licence
-MIT, see [LICENSE](LICENSE). The logo of the mod `pzdev-bridge`, which is also in the built `pz-dev`, is excepted: see its [LICENSE-ARTWORK.md](https://github.com/swinzy/pzdev-bridge/blob/devel/LICENSE-ARTWORK.md).
+MIT, see [LICENSE](LICENSE).

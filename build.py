@@ -25,8 +25,7 @@ with tempfile.TemporaryDirectory() as temp:
     shutil.copytree(BRIDGE, Path(temp) / "pzdev" / "bridge_mod")
     # Not inside the mod, because that is copied into instances.
     (Path(temp) / "pzdev" / "bridge_licenses").mkdir()
-    for name in ("LICENSE", "LICENSE-ARTWORK.md"):
-        shutil.copy(BRIDGE.parent.parent / name, Path(temp) / "pzdev" / "bridge_licenses")
+    shutil.copy(BRIDGE.parent.parent / "LICENSE", Path(temp) / "pzdev" / "bridge_licenses")
     shutil.copy(HERE / "LICENSE", Path(temp) / "pzdev" / "LICENSE")
     shutil.copy(PZSERVER.parent / "LICENSE", Path(temp) / "pzserver" / "LICENSE")
     TARGET.parent.mkdir(exist_ok=True)
