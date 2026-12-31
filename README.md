@@ -1,5 +1,7 @@
 # pz-dev
 
+<img src="logo.png" alt="The logo of pz-dev: a terminal in front of three game windows" width="256">
+
 For developing Project Zomboid (Build 42) mods on Linux: runs several clients side by side, installs mods in them, and prepares mods for the Workshop. It can run test servers too.
 
 **Early version.** Tested with game version 42.23.0, including automated tests with two real clients.
