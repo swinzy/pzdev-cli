@@ -4,6 +4,8 @@ For developing Project Zomboid (Build 42) mods on Linux: runs several clients si
 
 **Early version.** Tested with game version 42.23.0, including automated tests with two real clients.
 
+Not affiliated with The Indie Stone, the makers of Project Zomboid.
+
 ## Install
 It needs Python 3.11 or later and the game. **For clients only, you don't need the dedicated server or `pz-server`.** To build it, fetch the submodules `pzserver-cli` and `pzdev-bridge` first; the result is a single file with everything in it.
 
