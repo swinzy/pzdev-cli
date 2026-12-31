@@ -1,6 +1,8 @@
 # pz-dev
 
-<img src="logo.png" alt="The logo of pz-dev: a terminal in front of three game windows" width="256">
+<p align="center">
+  <img src="logo.png" alt="The logo of pz-dev: a terminal in front of three game windows" width="240">
+</p>
 
 For developing Project Zomboid (Build 42) mods on Linux: runs several clients side by side, installs mods in them, and prepares mods for the Workshop. It can run test servers too.
 
@@ -9,7 +11,16 @@ For developing Project Zomboid (Build 42) mods on Linux: runs several clients si
 Not affiliated with The Indie Stone, the makers of Project Zomboid.
 
 ## Install
-It needs Python 3.11 or later and the game. **For clients only, you don't need the dedicated server or `pz-server`.** To build it, fetch the submodules `pzserver-cli` and `pzdev-bridge` first; the result is a single file with everything in it.
+It needs Python 3.11 or later and the game. **For clients only, you don't need the dedicated server.**
+
+On Fedora 44 and 45, and on AlmaLinux and other relatives of Enterprise Linux 10, there is a package. It brings [`pz-server`](https://github.com/swinzy/pzserver-cli) with it:
+
+```bash
+sudo dnf copr enable m1nicrusher/pz-tools
+sudo dnf install pz-dev
+```
+
+Elsewhere, or without root, build a single file with everything in it. Use one of the two, not both: a file in `~/.local/bin` usually hides the package.
 
 ```bash
 git submodule update --init
