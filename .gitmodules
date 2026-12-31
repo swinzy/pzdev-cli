@@ -1,8 +1,8 @@
 [submodule "pzserver-cli"]
 	path = pzserver-cli
 	url = ../pzserver-cli.git
-	branch = devel
+	branch = main
 [submodule "pzdev-bridge"]
 	path = pzdev-bridge
 	url = ../pzdev-bridge.git
-	branch = devel
+	branch = main

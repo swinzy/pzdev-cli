@@ -20,12 +20,18 @@ sudo dnf copr enable m1nicrusher/pz-tools
 sudo dnf install pz-dev
 ```
 
-Elsewhere, or without root, build a single file with everything in it. Use one of the two, not both: a file in `~/.local/bin` usually hides the package.
+Elsewhere, or without root, use the single file with everything in it from the [releases](https://github.com/swinzy/pzdev-cli/releases):
+
+```bash
+curl -fL --create-dirs -o ~/.local/bin/pz-dev https://github.com/swinzy/pzdev-cli/releases/latest/download/pz-dev
+chmod +x ~/.local/bin/pz-dev
+```
+
+Use one of the two, not both: a file in `~/.local/bin` usually hides the package. To build the file yourself:
 
 ```bash
 git submodule update --init
-python3 build.py
-install dist/pz-dev ~/.local/bin/
+python3 build.py                           # makes dist/pz-dev
 ```
 
 | Variable | Meaning | Default |
